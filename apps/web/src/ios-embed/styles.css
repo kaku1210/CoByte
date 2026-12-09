@@ -1,0 +1,125 @@
+@import "tailwindcss" source("./");
+
+@custom-variant dark (&:is(.dark, .dark *));
+
+:root,
+.dark {
+  --background: #0b0c10;
+  --foreground: #f4f5f7;
+  --card: #13151b;
+  --card-foreground: #f4f5f7;
+  --popover: #171a22;
+  --popover-foreground: #f4f5f7;
+  --primary: #22d3ee;
+  --primary-foreground: #041318;
+  --secondary: #1d212b;
+  --secondary-foreground: #e5e7eb;
+  --muted: #191d26;
+  --muted-foreground: #9aa3b2;
+  --accent: #222736;
+  --accent-foreground: #f4f5f7;
+  --destructive: #ef4444;
+  --destructive-foreground: #fef2f2;
+  --border: #262b38;
+  --input: #2a3040;
+  --ring: #22d3ee;
+  --brand-accent: #22d3ee;
+  --brand-accent-backdrop: #0891b2;
+  --success: #34d399;
+  --success-foreground: #052e20;
+  --warning: #fbbf24;
+  --warning-foreground: #2e1d04;
+  --warning-surface: rgb(251 191 36 / 14%);
+  --error: #f87171;
+  --error-foreground: #2e0909;
+  --error-surface: rgb(248 113 113 / 14%);
+  --info: #38bdf8;
+  --info-foreground: #082032;
+  --code-background: #0f1117;
+  --diff-addition: rgb(52 211 153 / 16%);
+  --diff-addition-foreground: #6ee7b7;
+  --diff-deletion: rgb(248 113 113 / 16%);
+  --diff-deletion-foreground: #fca5a5;
+  --radius: 0.75rem;
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand-accent: var(--brand-accent);
+  --color-brand-accent-backdrop: var(--brand-accent-backdrop);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-surface: var(--warning-surface);
+  --color-error: var(--error);
+  --color-error-foreground: var(--error-foreground);
+  --color-error-surface: var(--error-surface);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-code: var(--code-background);
+  --color-diff-addition: var(--diff-addition);
+  --color-diff-addition-foreground: var(--diff-addition-foreground);
+  --color-diff-deletion: var(--diff-deletion);
+  --color-diff-deletion-foreground: var(--diff-deletion-foreground);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  html,
+  body,
+  #cobyte-ios-workbench-root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: contain;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  pre,
+  code {
+    font-family: var(--font-mono);
+    font-size: 13px;
+  }
+}

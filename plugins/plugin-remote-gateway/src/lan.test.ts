@@ -37,10 +37,14 @@ describe("LAN direct candidate exchange & E2EE probe guard", () => {
   it("filters out public and cloud-metadata IPs and caps candidate exchange window at 60s", () => {
     expect(isPrivateLanAddress("192.168.1.42")).toBe(true);
     expect(isPrivateLanAddress("10.0.0.8")).toBe(true);
+    expect(isPrivateLanAddress("100.64.10.20")).toBe(true);
+    expect(isPrivateLanAddress("100.127.255.254")).toBe(true);
     expect(isPrivateLanAddress("172.16.4.9")).toBe(true);
     expect(isPrivateLanAddress("127.0.0.1")).toBe(true);
     expect(isPrivateLanAddress("fd12:3456:789a::1")).toBe(true);
     expect(isPrivateLanAddress("8.8.8.8")).toBe(false);
+    expect(isPrivateLanAddress("100.63.255.255")).toBe(false);
+    expect(isPrivateLanAddress("100.128.0.1")).toBe(false);
     expect(isPrivateLanAddress("169.254.169.254")).toBe(false);
     expect(isPrivateLanAddress("172.32.0.1")).toBe(false);
 

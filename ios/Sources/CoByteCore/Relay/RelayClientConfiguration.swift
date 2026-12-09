@@ -65,6 +65,7 @@ public struct RelayReconnectPolicy: Equatable, Sendable {
 
 /// Connection configuration for `RelayClientConnector`.
 public struct RelayClientConfiguration: Equatable, Sendable {
+    public static let pairPath = "/v1/remote/pair"
     public static let exchangePath = "/v1/remote/exchange"
     public static let eventsPath = "/v1/remote/events"
     public static let maxRouteTokenByteCount = 256
@@ -83,19 +84,23 @@ public struct RelayClientConfiguration: Equatable, Sendable {
     public let maxRequestRetries: Int
     public let maxEventBufferSize: Int
     public let maxOutboxEntries: Int
+    /// Permits cleartext `http://` ONLY for private RFC1918 / Tailscale CGNAT / ULA / loopback hosts
+    /// that have been explicitly validated as private LAN/direct endpoints. Public `http://` remains forbidden.
+    public let allowVerifiedPrivateLanHTTP: Bool
 
     public init(
         baseURL: URL,
-        routeToken: String,
+        routeToken: String = "",
         deviceToken: String? = nil,
         requestTimeout: TimeInterval = 12.0,
         streamConnectTimeout: TimeInterval = 15.0,
-        streamIdleTimeout: TimeInterval = 60.0,
+        streamIdleTimeout: TimeInterval = 25.0,
         preferBinaryTransport: Bool = true,
         reconnectPolicy: RelayReconnectPolicy = RelayReconnectPolicy(),
         maxRequestRetries: Int = 2,
         maxEventBufferSize: Int = defaultMaxEventBufferSize,
-        maxOutboxEntries: Int = defaultMaxOutboxEntries
+        maxOutboxEntries: Int = defaultMaxOutboxEntries,
+        allowVerifiedPrivateLanHTTP: Bool = false
     ) {
         self.baseURL = baseURL
         self.routeToken = routeToken
@@ -108,11 +113,17 @@ public struct RelayClientConfiguration: Equatable, Sendable {
         self.maxRequestRetries = maxRequestRetries
         self.maxEventBufferSize = maxEventBufferSize
         self.maxOutboxEntries = maxOutboxEntries
+        self.allowVerifiedPrivateLanHTTP = allowVerifiedPrivateLanHTTP
     }
 
     /// Unpadded base64url SHA-256 digest of `routeToken` sent in `X-CoByte-Route`.
     public var routeHeaderValue: String {
         Data(SHA256.hash(data: Data(routeToken.utf8))).base64URLEncodedString()
+    }
+
+    /// Resolved `/v1/remote/pair` 1-step pairing endpoint URL with no query or fragment.
+    public var pairURL: URL {
+        endpointURL(path: Self.pairPath)
     }
 
     /// Resolved `/v1/remote/exchange` endpoint URL with no query or fragment.
@@ -125,17 +136,19 @@ public struct RelayClientConfiguration: Equatable, Sendable {
         endpointURL(path: Self.eventsPath)
     }
 
-    /// Builds standard authenticated headers for `/v1/remote/*` requests.
+    /// Builds standard headers for `/v1/remote/*` requests, omitting relay route headers for direct/cloud URLs.
     public func authorizationHeaders(
         contentType: String,
         accept: String? = nil
     ) -> [String: String] {
         var headers: [String: String] = [
-            "Authorization": "Bearer \(routeToken)",
-            "X-CoByte-Route": routeHeaderValue,
             "Content-Type": contentType,
             "Cache-Control": "no-store",
         ]
+        if !routeToken.isEmpty {
+            headers["Authorization"] = "Bearer \(routeToken)"
+            headers["X-CoByte-Route"] = routeHeaderValue
+        }
         if let deviceToken, !deviceToken.isEmpty {
             headers["X-CoByte-Device"] = deviceToken
         }
@@ -160,12 +173,15 @@ public struct RelayClientConfiguration: Equatable, Sendable {
             throw RelayClientConnectorError.invalidConfiguration("baseURL must not contain query parameters or fragments.")
         }
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-        guard scheme == "https" || (scheme == "http" && isLoopback) else {
-            throw RelayClientConnectorError.invalidConfiguration("baseURL must use https:// or loopback http://.")
-        }
-        guard !routeToken.isEmpty, routeToken.utf8.count <= Self.maxRouteTokenByteCount else {
+        let isVerifiedPrivateLan = allowVerifiedPrivateLanHTTP && LanDirectController.isPrivateLanAddress(host)
+        guard scheme == "https" || (scheme == "http" && (isLoopback || isVerifiedPrivateLan)) else {
             throw RelayClientConnectorError.invalidConfiguration(
-                "routeToken must be 1...\(Self.maxRouteTokenByteCount) UTF-8 bytes."
+                "baseURL must use https://, loopback http://, or a verified private LAN http:// candidate."
+            )
+        }
+        guard routeToken.utf8.count <= Self.maxRouteTokenByteCount else {
+            throw RelayClientConnectorError.invalidConfiguration(
+                "routeToken must be <= \(Self.maxRouteTokenByteCount) UTF-8 bytes."
             )
         }
         guard !routeToken.contains("\r"), !routeToken.contains("\n") else {

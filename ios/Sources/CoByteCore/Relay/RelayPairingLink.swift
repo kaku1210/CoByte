@@ -9,6 +9,7 @@ public enum RelayPairingLinkError: Swift.Error, Equatable, Sendable, LocalizedEr
     case missingRouteToken
     case incompleteInvite
     case expiredInvite
+    case conflictingServerOrigin(expectedOrigin: String, actualOrigin: String)
 
     public var errorDescription: String? {
         switch self {
@@ -26,6 +27,8 @@ public enum RelayPairingLinkError: Swift.Error, Equatable, Sendable, LocalizedEr
             return "Pairing link is missing required invite fields (code, hostKey, signingKey, expiresAt)."
         case .expiredInvite:
             return "Pairing link has expired. Generate a new link on the host."
+        case .conflictingServerOrigin(let expectedOrigin, let actualOrigin):
+            return "Pairing code belongs to \(expectedOrigin). Paste a matching code for \(actualOrigin)."
         }
     }
 }
@@ -112,9 +115,6 @@ public struct RelayPairingLink: Equatable, Sendable {
 
         let routeToken = (params["token"] ?? params["routeToken"] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !routeToken.isEmpty else {
-            throw RelayPairingLinkError.missingRouteToken
-        }
         guard routeToken.utf8.count <= RelayClientConfiguration.maxRouteTokenByteCount,
               !routeToken.contains("\r"),
               !routeToken.contains("\n")
@@ -257,5 +257,630 @@ public struct RelayPairingLink: Equatable, Sendable {
             return nil
         }
         return trimmed
+    }
+}
+
+/// Errors raised while parsing Cloud Server URL + Pairing Code inputs.
+public enum ServerURLAndCodeError: Swift.Error, Equatable, Sendable, LocalizedError {
+    case emptyServerURL
+    case invalidServerURL(String)
+    case emptyPairingCode
+    case invalidPairingCode
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyServerURL:
+            return "Enter your CoByte server URL or paste a pairing link."
+        case .invalidServerURL(let detail):
+            return "Invalid server URL: \(detail)"
+        case .emptyPairingCode:
+            return "Enter your one-time pairing code from Settings → Sharing & access."
+        case .invalidPairingCode:
+            return "Pairing code contains invalid characters."
+        }
+    }
+}
+
+/// Parsed result produced by `ServerURLAndCodeParser`, supporting both 1-step Cloud URL + Code
+/// pairing and seamless detection of 4-parameter `cobyte-relay://` E2EE invites.
+public enum ServerPairingInputKind: Equatable, Sendable {
+    case serverURLAndCode(
+        serverURL: URL,
+        pairingCode: String,
+        extractedFromFullLinkOrigin: URL?
+    )
+    case relayInvite(RelayPairingLink)
+}
+
+/// Flexible parser for Cloud Server URL + Pairing Code links, bare hosts, and pasted invites.
+public enum ServerURLAndCodeParser {
+    /// Returns true only for local loopback hosts (`localhost`, `127.0.0.1`, `::1`, `[::1]`).
+    public static func isStrictLoopbackHost(_ raw: String) -> Bool {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1"
+    }
+
+    /// Computes a canonical origin URL (`scheme://host[:nonDefaultPort]`) for origin binding checks.
+    public static func normalizedOrigin(of url: URL) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return nil
+        }
+        let defaultPort = scheme == "https" ? 443 : 80
+        components.scheme = scheme
+        components.host = host
+        if components.port == defaultPort {
+            components.port = nil
+        }
+        components.user = nil
+        components.password = nil
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
+
+    /// Compares two URLs by their normalized `scheme + host + effectivePort` origin.
+    public static func originsMatch(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let leftOrigin = normalizedOrigin(of: lhs),
+              let rightOrigin = normalizedOrigin(of: rhs)
+        else {
+            return false
+        }
+        return leftOrigin == rightOrigin
+    }
+
+    /// Rejects submission when a full-link-extracted pairing code is sent to a different server origin.
+    public static func validateBoundOrigin(
+        serverURL: URL,
+        pairingCode: String,
+        boundOrigin: URL?,
+        boundCode: String?
+    ) throws {
+        guard let boundOrigin,
+              let boundCode,
+              pairingCode.trimmingCharacters(in: .whitespacesAndNewlines) == boundCode
+        else {
+            return
+        }
+        guard originsMatch(boundOrigin, serverURL) else {
+            let expected = (normalizedOrigin(of: boundOrigin) ?? boundOrigin).absoluteString
+            let actual = (normalizedOrigin(of: serverURL) ?? serverURL).absoluteString
+            throw RelayPairingLinkError.conflictingServerOrigin(
+                expectedOrigin: expected,
+                actualOrigin: actual
+            )
+        }
+    }
+
+    /// Parses separate Server URL and Pairing Code inputs (either of which may contain a full link).
+    /// When `boundCodeOrigin` and `boundCodeValue` are supplied, rejects any origin mismatch before returning.
+    public static func parse(
+        serverURLInput: String,
+        pairingCodeInput: String,
+        boundCodeOrigin: URL? = nil,
+        boundCodeValue: String? = nil
+    ) throws -> ServerPairingInputKind {
+        let trimmedURL = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let inviteFromCode = tryDetectRelayInvite(trimmedCode) {
+            if !trimmedURL.isEmpty, tryDetectRelayInvite(trimmedURL) == nil {
+                let explicitURL = try parseServerURLField(trimmedURL).serverURL
+                if !originsMatch(inviteFromCode.endpointURL, explicitURL) {
+                    let expected = (normalizedOrigin(of: inviteFromCode.endpointURL) ?? inviteFromCode.endpointURL).absoluteString
+                    let actual = (normalizedOrigin(of: explicitURL) ?? explicitURL).absoluteString
+                    throw RelayPairingLinkError.conflictingServerOrigin(
+                        expectedOrigin: expected,
+                        actualOrigin: actual
+                    )
+                }
+            }
+            return .relayInvite(inviteFromCode)
+        }
+        if let inviteFromURL = tryDetectRelayInvite(trimmedURL) {
+            return .relayInvite(inviteFromURL)
+        }
+
+        var resolvedURL: URL?
+        var resolvedCode: String?
+        var extractedFromFullLinkOrigin: URL?
+
+        if !trimmedCode.isEmpty, trimmedCode.contains("://") {
+            let extractedFromCode = try extractFromPairingLink(trimmedCode)
+            let codeOrigin = normalizedOrigin(of: extractedFromCode.serverURL) ?? extractedFromCode.serverURL
+            extractedFromFullLinkOrigin = codeOrigin
+            resolvedCode = extractedFromCode.pairingCode
+
+            if !trimmedURL.isEmpty {
+                let explicitURL = try parseServerURLField(trimmedURL).serverURL
+                guard originsMatch(codeOrigin, explicitURL) else {
+                    let actual = (normalizedOrigin(of: explicitURL) ?? explicitURL).absoluteString
+                    throw RelayPairingLinkError.conflictingServerOrigin(
+                        expectedOrigin: codeOrigin.absoluteString,
+                        actualOrigin: actual
+                    )
+                }
+                resolvedURL = explicitURL
+            } else {
+                resolvedURL = extractedFromCode.serverURL
+            }
+        } else if !trimmedURL.isEmpty {
+            let parsedURLField = try parseServerURLField(trimmedURL)
+            resolvedURL = parsedURLField.serverURL
+            if trimmedCode.isEmpty, let embeddedCode = parsedURLField.embeddedCode {
+                resolvedCode = embeddedCode
+                extractedFromFullLinkOrigin = normalizedOrigin(of: parsedURLField.serverURL) ?? parsedURLField.serverURL
+            } else if !trimmedCode.isEmpty {
+                resolvedCode = trimmedCode
+            }
+        } else if !trimmedCode.isEmpty {
+            resolvedCode = trimmedCode
+        }
+
+        guard let finalURL = resolvedURL else {
+            throw ServerURLAndCodeError.emptyServerURL
+        }
+        guard let finalCode = resolvedCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !finalCode.isEmpty
+        else {
+            throw ServerURLAndCodeError.emptyPairingCode
+        }
+        guard !finalCode.contains("\r"), !finalCode.contains("\n") else {
+            throw ServerURLAndCodeError.invalidPairingCode
+        }
+        try validateBoundOrigin(
+            serverURL: finalURL,
+            pairingCode: finalCode,
+            boundOrigin: boundCodeOrigin,
+            boundCode: boundCodeValue
+        )
+        return .serverURLAndCode(
+            serverURL: finalURL,
+            pairingCode: finalCode,
+            extractedFromFullLinkOrigin: extractedFromFullLinkOrigin
+        )
+    }
+
+    /// Inspects a single pasted clipboard string to detect a 4-param E2EE relay invite,
+    /// a full Cloud URL + Pairing Code link, or a bare server URL.
+    public static func inspectPastedText(_ rawInput: String) -> ServerPairingInputKind? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let invite = tryDetectRelayInvite(trimmed) {
+            return .relayInvite(invite)
+        }
+        if let extracted = try? extractFromPairingLink(trimmed) {
+            let origin = normalizedOrigin(of: extracted.serverURL) ?? extracted.serverURL
+            return .serverURLAndCode(
+                serverURL: extracted.serverURL,
+                pairingCode: extracted.pairingCode,
+                extractedFromFullLinkOrigin: origin
+            )
+        }
+        return nil
+    }
+
+    /// Extracts `(serverURL, pairingCode)` from a full PC pairing URL such as:
+    /// - `https://t3.didyou.eat/pair#token=ABC123`
+    /// - `https://t3.didyou.eat/?token=ABC123`
+    /// - `https://t3.didyou.eat#code=ABC123`
+    /// - `cobyte://pair?url=https%3A%2F%2Ft3.didyou.eat&token=ABC123`
+    public static func extractFromPairingLink(
+        _ rawInput: String
+    ) throws -> (serverURL: URL, pairingCode: String) {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("://") else {
+            throw ServerURLAndCodeError.invalidServerURL("Input is not a pairing URL.")
+        }
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased()
+        else {
+            throw ServerURLAndCodeError.invalidServerURL("Malformed pairing URL.")
+        }
+
+        let params = extractParameters(from: components)
+        let pairingCode = (params["token"] ?? params["code"] ?? params["pairingCode"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pairingCode.isEmpty,
+              !pairingCode.contains("\r"),
+              !pairingCode.contains("\n")
+        else {
+            throw ServerURLAndCodeError.emptyPairingCode
+        }
+
+        if scheme == "cobyte" {
+            guard let targetRaw = params["url"] ?? params["server"] ?? params["endpoint"],
+                  !targetRaw.isEmpty
+            else {
+                throw ServerURLAndCodeError.emptyServerURL
+            }
+            let normalized = try normalizeServerURL(targetRaw)
+            return (normalized, pairingCode)
+        }
+
+        guard scheme == "https" || scheme == "http" else {
+            throw ServerURLAndCodeError.invalidServerURL("Unsupported URL scheme '\(scheme)'.")
+        }
+        let normalized = try normalizeServerURL(trimmed)
+        return (normalized, pairingCode)
+    }
+
+    /// Normalizes a server URL or bare host (`t3.didyou.eat`, `t3.didyou.eat:8443`,
+    /// `https://t3.didyou.eat/pair`, or local loopback `localhost:3773`) into a clean base URL.
+    /// Rejects plaintext `http://` and bare private LAN/Tailscale IPs so pairing codes are never
+    /// transmitted over unauthenticated cleartext HTTP.
+    public static func normalizeServerURL(_ rawInput: String) throws -> URL {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ServerURLAndCodeError.emptyServerURL
+        }
+        guard !trimmed.contains("\r"), !trimmed.contains("\n"), !trimmed.contains(" ") else {
+            throw ServerURLAndCodeError.invalidServerURL("Server URL must not contain whitespace.")
+        }
+
+        let candidateString: String
+        if trimmed.contains("://") {
+            candidateString = trimmed
+        } else {
+            let inferredHost = extractBareHost(from: trimmed)
+            if isStrictLoopbackHost(inferredHost) {
+                candidateString = "http://\(trimmed)"
+            } else if LanDirectController.isPrivateLanAddress(inferredHost) {
+                throw ServerURLAndCodeError.invalidServerURL(
+                    "Use https:// for non-loopback servers. Plaintext private IP pairing is not allowed."
+                )
+            } else {
+                candidateString = "https://\(trimmed)"
+            }
+        }
+
+        guard var components = URLComponents(string: candidateString),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty
+        else {
+            throw ServerURLAndCodeError.invalidServerURL("Enter a valid host or URL.")
+        }
+        guard components.user == nil, components.password == nil else {
+            throw ServerURLAndCodeError.invalidServerURL("Server URL must not embed credentials.")
+        }
+        let isLoopback = isStrictLoopbackHost(host)
+        guard scheme == "https" || (scheme == "http" && isLoopback) else {
+            throw ServerURLAndCodeError.invalidServerURL(
+                "Use https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
+            )
+        }
+
+        // Strip trailing `/pair` or `/remote` UI path segments while preserving reverse-proxy subpaths.
+        var pathSegments = components.path
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        while let last = pathSegments.last?.lowercased(), last == "pair" || last == "remote" {
+            pathSegments.removeLast()
+        }
+        components.path = pathSegments.isEmpty ? "" : "/" + pathSegments.joined(separator: "/")
+        components.query = nil
+        components.fragment = nil
+
+        guard let normalized = components.url else {
+            throw ServerURLAndCodeError.invalidServerURL("Failed to construct normalized server URL.")
+        }
+        return normalized
+    }
+
+    private static func parseServerURLField(
+        _ rawInput: String
+    ) throws -> (serverURL: URL, embeddedCode: String?) {
+        if rawInput.contains("://") {
+            do {
+                let extracted = try extractFromPairingLink(rawInput)
+                return (extracted.serverURL, extracted.pairingCode)
+            } catch ServerURLAndCodeError.emptyPairingCode {
+                return (try normalizeServerURL(rawInput), nil)
+            }
+        }
+        return (try normalizeServerURL(rawInput), nil)
+    }
+
+    /// Returns a parsed `RelayPairingLink` only when the input looks like a 4-param E2EE relay invite.
+    public static func tryDetectRelayInvite(_ rawInput: String) -> RelayPairingLink? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        let looksLikeFourParamInvite =
+            lower.hasPrefix("cobyte-relay://")
+            || (trimmed.contains("hostKey=") && trimmed.contains("signingKey=") && trimmed.contains("code="))
+        guard looksLikeFourParamInvite else { return nil }
+        return try? RelayPairingLink.parse(trimmed)
+    }
+
+    private static func extractBareHost(from bareInput: String) -> String {
+        // Strip any path/query/fragment before inspecting host[:port] or [ipv6]:port.
+        let authorityEnd = bareInput.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? bareInput.endIndex
+        let authority = String(bareInput[..<authorityEnd])
+        if authority.hasPrefix("["), let closeBracket = authority.firstIndex(of: "]") {
+            return String(authority[authority.index(after: authority.startIndex)..<closeBracket])
+        }
+        if let colon = authority.lastIndex(of: ":"),
+           authority.firstIndex(of: ":") == colon
+        {
+            return String(authority[..<colon])
+        }
+        return authority
+    }
+
+    private static func extractParameters(from components: URLComponents) -> [String: String] {
+        var params: [String: String] = [:]
+        if let queryItems = components.queryItems {
+            for item in queryItems {
+                if let value = item.value {
+                    params[item.name] = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        if let encodedFragment = components.percentEncodedFragment, !encodedFragment.isEmpty {
+            for pair in encodedFragment.split(separator: "&") {
+                guard let eqIndex = pair.firstIndex(of: "=") else { continue }
+                let rawKey = String(pair[..<eqIndex])
+                let rawValue = String(pair[pair.index(after: eqIndex)...])
+                let key = rawKey.removingPercentEncoding ?? rawKey
+                let value = rawValue.removingPercentEncoding ?? rawValue
+                params[key] = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return params
+    }
+}
+
+/// Origin binding captured atomically when a pairing code is extracted from a full server pairing URL.
+public struct ExtractedPairingCodeBinding: Sendable, Equatable {
+    public let code: String
+    public let origin: String
+
+    public init(code: String, origin: String) {
+        self.code = code
+        self.origin = origin
+    }
+
+    public var originURL: URL? {
+        URL(string: origin)
+    }
+}
+
+/// Validated submission payload ready for `RelayClientConnector.pairWithServerCode`.
+public struct ServerURLAndCode: Sendable, Equatable {
+    public let serverURL: URL
+    public let pairingCode: String
+    public let extractedOrigin: URL?
+
+    public init(serverURL: URL, pairingCode: String, extractedOrigin: URL? = nil) {
+        self.serverURL = serverURL
+        self.pairingCode = pairingCode
+        self.extractedOrigin = extractedOrigin
+    }
+}
+
+/// Outcome of pasting clipboard text into `CloudServerPairingFormState`.
+public enum ClipboardPasteOutcome: Sendable, Equatable {
+    case empty
+    case switchedToRelayInvite(String)
+    case filledURLAndCode(serverURL: URL, pairingCode: String)
+    case filledServerURL(URL)
+    case filledPairingCode(String)
+    case originConflict(expectedOrigin: String, actualOrigin: String)
+}
+
+/// Outcome of editing a text field in `CloudServerPairingFormState`.
+public enum CloudFormFieldEditOutcome: Sendable, Equatable {
+    case updated
+    case switchedToRelayInvite(String)
+    case originConflict(expectedOrigin: String, actualOrigin: String)
+}
+
+/// Atomic Cloud URL + Pairing Code form state keeping `pairingCodeInput` and its
+/// `extractedOriginBinding` coupled across field edits and Cloud <-> Relay mode switches.
+public struct CloudServerPairingFormState: Sendable, Equatable {
+    public var serverURLInput: String
+    public var pairingCodeInput: String
+    public private(set) var extractedOriginBinding: ExtractedPairingCodeBinding?
+
+    public init(
+        serverURLInput: String = "",
+        pairingCodeInput: String = "",
+        extractedOriginBinding: ExtractedPairingCodeBinding? = nil
+    ) {
+        self.serverURLInput = serverURLInput
+        self.pairingCodeInput = pairingCodeInput
+        self.extractedOriginBinding = extractedOriginBinding
+    }
+
+    public var isEmpty: Bool {
+        serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Clears both form inputs and any extracted origin binding together.
+    public mutating func clear() {
+        serverURLInput = ""
+        pairingCodeInput = ""
+        extractedOriginBinding = nil
+    }
+
+    /// Clears the pairing code and its extracted origin binding together.
+    public mutating func clearPairingCode() {
+        pairingCodeInput = ""
+        extractedOriginBinding = nil
+    }
+
+    /// Live origin conflict details when `serverURLInput` disagrees with an active `extractedOriginBinding`.
+    public var originConflict: (expectedOrigin: String, actualOrigin: String)? {
+        guard let binding = extractedOriginBinding,
+              pairingCodeInput.trimmingCharacters(in: .whitespacesAndNewlines) == binding.code,
+              let boundOriginURL = binding.originURL
+        else {
+            return nil
+        }
+        let trimmedURL = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty,
+              let currentURL = try? ServerURLAndCodeParser.normalizeServerURL(trimmedURL),
+              !ServerURLAndCodeParser.originsMatch(boundOriginURL, currentURL)
+        else {
+            return nil
+        }
+        let actual = (ServerURLAndCodeParser.normalizedOrigin(of: currentURL) ?? currentURL).absoluteString
+        return (expectedOrigin: binding.origin, actualOrigin: actual)
+    }
+
+    /// Applies an edit to the Server URL field, auto-splitting full pairing links atomically.
+    @discardableResult
+    public mutating func applyServerURLInput(_ newValue: String) -> CloudFormFieldEditOutcome {
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") || trimmed.contains("hostKey="),
+           let detected = ServerURLAndCodeParser.inspectPastedText(trimmed)
+        {
+            switch detected {
+            case .relayInvite:
+                // Never clear extractedOriginBinding while pairingCodeInput stays populated.
+                return .switchedToRelayInvite(trimmed)
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+                let canonicalOrigin = (origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL)
+                    .absoluteString
+                serverURLInput = serverURL.absoluteString
+                pairingCodeInput = pairingCode
+                extractedOriginBinding = ExtractedPairingCodeBinding(
+                    code: pairingCode,
+                    origin: canonicalOrigin
+                )
+                return .updated
+            }
+        }
+
+        serverURLInput = newValue
+        if let conflict = originConflict {
+            return .originConflict(
+                expectedOrigin: conflict.expectedOrigin,
+                actualOrigin: conflict.actualOrigin
+            )
+        }
+        return .updated
+    }
+
+    /// Applies an edit to the Pairing Code field, binding origin for full links and preserving
+    /// any existing binding across whitespace-only edits of the same extracted code.
+    @discardableResult
+    public mutating func applyPairingCodeInput(_ newValue: String) -> CloudFormFieldEditOutcome {
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") || trimmed.contains("hostKey="),
+           let detected = ServerURLAndCodeParser.inspectPastedText(trimmed)
+        {
+            switch detected {
+            case .relayInvite:
+                return .switchedToRelayInvite(trimmed)
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+                let resolvedOrigin = origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL
+                let canonicalOrigin = resolvedOrigin.absoluteString
+                let existingServerText = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                pairingCodeInput = pairingCode
+                extractedOriginBinding = ExtractedPairingCodeBinding(
+                    code: pairingCode,
+                    origin: canonicalOrigin
+                )
+                if existingServerText.isEmpty {
+                    serverURLInput = serverURL.absoluteString
+                    return .updated
+                }
+                if let existingURL = try? ServerURLAndCodeParser.normalizeServerURL(existingServerText),
+                   !ServerURLAndCodeParser.originsMatch(resolvedOrigin, existingURL)
+                {
+                    let actual = (ServerURLAndCodeParser.normalizedOrigin(of: existingURL) ?? existingURL)
+                        .absoluteString
+                    return .originConflict(expectedOrigin: canonicalOrigin, actualOrigin: actual)
+                }
+                return .updated
+            }
+        }
+
+        pairingCodeInput = newValue
+        if let binding = extractedOriginBinding, trimmed != binding.code {
+            extractedOriginBinding = nil
+        }
+        return .updated
+    }
+
+    /// Applies pasted clipboard text without ever decoupling `extractedOriginBinding` from `pairingCodeInput`.
+    @discardableResult
+    public mutating func applyClipboardText(_ raw: String) -> ClipboardPasteOutcome {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .empty
+        }
+
+        if let detected = ServerURLAndCodeParser.inspectPastedText(trimmed) {
+            switch detected {
+            case .relayInvite:
+                // Switching to Relay invite mode preserves the Cloud form state intact as one unit.
+                return .switchedToRelayInvite(trimmed)
+            case .serverURLAndCode(let serverURL, let pairingCode, let origin):
+                let canonicalOrigin = (origin ?? ServerURLAndCodeParser.normalizedOrigin(of: serverURL) ?? serverURL)
+                    .absoluteString
+                serverURLInput = serverURL.absoluteString
+                pairingCodeInput = pairingCode
+                extractedOriginBinding = ExtractedPairingCodeBinding(
+                    code: pairingCode,
+                    origin: canonicalOrigin
+                )
+                return .filledURLAndCode(serverURL: serverURL, pairingCode: pairingCode)
+            }
+        }
+
+        if let normalizedURL = try? ServerURLAndCodeParser.normalizeServerURL(trimmed),
+           trimmed.contains(".") || trimmed.lowercased().hasPrefix("http") || trimmed.lowercased().hasPrefix("localhost")
+        {
+            serverURLInput = normalizedURL.absoluteString
+            if let conflict = originConflict {
+                return .originConflict(
+                    expectedOrigin: conflict.expectedOrigin,
+                    actualOrigin: conflict.actualOrigin
+                )
+            }
+            return .filledServerURL(normalizedURL)
+        }
+
+        pairingCodeInput = trimmed
+        if let binding = extractedOriginBinding, trimmed != binding.code {
+            extractedOriginBinding = nil
+        }
+        return .filledPairingCode(trimmed)
+    }
+
+    /// Validates both inputs and the bound origin invariant before any network request is made.
+    public func prepareSubmission() throws -> ServerURLAndCode {
+        let parsed = try ServerURLAndCodeParser.parse(
+            serverURLInput: serverURLInput,
+            pairingCodeInput: pairingCodeInput,
+            boundCodeOrigin: extractedOriginBinding?.originURL,
+            boundCodeValue: extractedOriginBinding?.code
+        )
+        switch parsed {
+        case .relayInvite:
+            throw ServerURLAndCodeError.invalidServerURL(
+                "Input is a Relay invite link; switch to QR / Relay Invite mode."
+            )
+        case .serverURLAndCode(let serverURL, let pairingCode, let extractedFromFullLinkOrigin):
+            return ServerURLAndCode(
+                serverURL: serverURL,
+                pairingCode: pairingCode,
+                extractedOrigin: extractedFromFullLinkOrigin ?? extractedOriginBinding?.originURL
+            )
+        }
     }
 }

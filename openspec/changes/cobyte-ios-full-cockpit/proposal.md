@@ -1,0 +1,49 @@
+# CoByte iOS Full Cockpit
+
+## Why
+
+CoByte already ships end-to-end encrypted (E2EE) remote connectivity across `infra/cobyte-relay`, `plugins/plugin-remote-gateway`, `packages/surface-bridge`, and the Phase 1 native SwiftPM foundation under `ios/` (`CoByteCore`, `CoByteUI`, `CoBytePluginUI`, `CoByteApp`, plus `ios/XcodeApp` with Notification Service Extension). However, the current iOS client only covers minimal pairing, basic chat viewing, and narrow approval cards. Several production bottlenecks prevent it from serving as a complete mobile engineering cockpit:
+
+1. **Transport and main-thread jank**: `RelayClientConnector` currently streams `/v1/remote/events` over raw HTTP/1.1 `URLSessionStreamTask` (prone to 60-second silent hangs on cellular/Wi-Fi handoffs and duplicate SSE connections), `LanDirectController` is not wired into the active transport lifecycle, `SessionKeychain` stores a single `session.current` slot instead of a multi-host vault, outbox entries live in memory only, and `LocalSnapshotCache` triggers synchronous main-thread reads and full-JSON disk thrashing (~35ms stalls).
+2. **Narrow remote RPC surface**: The host remote gateway only exposes chat-tier operations and coarse message snapshots, lacking incremental text deltas, rich `turnItems` SSE updates, encrypted chunked `media.upload`, broadened `actionToken` semantics for `deviceAccess === "full"`, and a multiplexed E2EE full-RPC + interactive PTY tunnel.
+3. **Incomplete mobile UX & workbench parity**: Users cannot operate full coding-agent workflows from iPhone or iPad—such as reading syntax-highlighted code with `@cite`, reviewing Unified Git Diffs, operating interactive terminals, answering multi-select `ask_question` or masked `request_secret` cards, steering queued turns, viewing Remote Browser Previews, or managing the 21 Server Settings pages and Control Center—without duplicating complex desktop web views in Swift.
+4. **Missing native iOS ecosystem & CI automation**: `ios/XcodeApp` currently targets iPhone only (`TARGETED_DEVICE_FAMILY: "1"`), lacks Live Activities, WidgetKit, and Share Extension targets, and has no dedicated native XcodeGen + SwiftPM + TestFlight workflow under `.github/workflows/`.
+
+## What Changes
+
+- **Dual-Mode E2EE Full-RPC & PTY Multiplex Tunnel**: Backward-compatibly extend `builtin.remote-gateway`, `apps/server/src/plugins/RemoteGatewayHttp.ts`, `apps/server/src/plugins/RemoteOrchestration.ts`, and `infra/cobyte-relay` with incremental text delta + rich `turnItems` SSE events, 64 KB AEAD chunked `media.upload`, broadened `actionToken` authorization for `deviceAccess === "full"`, and a `/v1/remote/ws-tunnel` endpoint for E2EE full-RPC and interactive PTY frame forwarding strictly gated by `full` PoP device authentication.
+- **iOS `CoByteCore` Resilience & Zero-Jank Engine**: Introduce a singleton `AppConnectionManager` built on HTTP/2 `URLSession.bytes(for:)` and `NWPathMonitor`, wire `LanDirectController` with pinned host Ed25519 fingerprint verification and automatic Relay fallback, upgrade `SessionKeychain` to a multi-host vault with lossless `session.current` migration, add an encrypted disk `PersistentOutbox` with idempotent `requestId` replay, and convert `LocalSnapshotCache` to debounced background persistence with zero main-thread Keychain/disk I/O.
+- **Native Four-Layer Mobile Cockpit (`CoByteUI`)**: Build a native SwiftUI four-layer interface featuring an L1 full-width block-frozen message stream (16pt margins, GFM Markdown, `13pt SF Mono` syntax-highlighted horizontally scrollable code with copy & `@cite`, aggregated read-only tool call groups, collapsible reasoning blocks, `<80pt` scroll pinning, jump-to-live pill, and top anchor-preserving pagination), L2 62pt Thumb Dock + 8pt connection/host/project/worktree quick-switcher strip, QR camera pairing + FaceID biometric gate, full Project/Worktree/Thread tree with parent-child Subagents stack, and a mutually exclusive Super Composer + Pending Decision Tray (full approval with diff, multi-select `ask_question`, masked `request_secret`, 10m TTL host approvals, voice dictation, `/slash` & `@file` menus, queue steer/reorder half-sheet, and graded Haptics).
+- **Interactive Terminal & Pre-Warmed Embedded WebCore Workbench (`CoBytePluginUI` + isolated `apps/web` embed profile)**: Deliver a native ANSI/VT100 interactive PTY terminal view with a 2-row 44pt virtual key/Quick-Commands accessory bar, alongside a pre-warmed sandboxed `WKWebView` presented in S (110pt Peek) / M (45%) / L (95%) persistent sheet detents backed by an isolated `apps/web` Vite build (`ios-embed.html` + `iOSBridgePlatformLayer` over the native E2EE RPC tunnel). Heavy offline Office/PDF WASM payloads are stripped in favor of native iOS `QLPreviewController` Quick Look, providing zero-duplication Unified Git Diff (with line-tap `@cite`), Commit/Push/PR/CI Logs/Issues, File Tree, Remote Browser Preview (390pt/1280pt toggle), HTML Render, Control Center, and all 21 Server Settings pages with edge-swipe-back suppression on horizontal surfaces.
+- **iOS Ecosystem & Automated Native TestFlight CI**: Add ActivityKit Live Activities (Dynamic Island + Lock Screen progress), WidgetKit home/lock-screen widgets, Share Extension intake, iPad `NavigationSplitView` (`TARGETED_DEVICE_FAMILY: "1,2"`), and a dedicated native `ios/XcodeApp` XcodeGen + SwiftPM build, test, and TestFlight release workflow under `.github/workflows/`.
+
+## Non-Goals & Zero-Intrusion Guarantee
+
+- **100% Zero-Intrusion to PC Desktop & Core Seams**:
+  - **Zero mutation / zero regression** to `apps/desktop` (Electron main/preload/shell/IPC), desktop `WorkspaceDockShell`, desktop `apps/web` standard `index.html` bundle behavior, and the core `Orchestrator` (`apps/server/src/orchestration-v2/Orchestrator.ts` and `EffectWorker.ts`).
+  - **Zero new host seams and zero drift** across all 14 registered seams in `seam-ledger.json` (`node scripts/check-seams.ts --base develop` MUST pass with 0 violations).
+  - The embedded web workbench MUST use a completely isolated Vite build entry (`apps/web/ios-embed.html` and dedicated embed config/layer) so desktop and standard browser builds carry zero iOS-bridge runtime overhead or layout regressions.
+- **Zero-Telemetry & Zero-Knowledge Relay**: No commercial analytics, crash SDKs, third-party push relays, or plaintext secret persistence (`node scripts/check-zero-telemetry.ts` MUST pass with 0 violations). `infra/cobyte-relay` remains strictly blind and stateless with respect to E2EE application payloads.
+- **No Legacy Data or Legacy Shell Mutation**: Never modify `~/.bytedock/`, `~/.t3/`, `~/.t3-plus/`, or invest new native cockpit features into legacy Capacitor `mobile-shell/`.
+- **No Plaintext Secret Leakage**: `request_secret` and provider credential flows on iOS MUST never persist plaintext secrets in snapshots, logs, WebView `localStorage`, or unencrypted disk caches.
+- **No Unapproved High-Risk Execution**: High-risk host control-plane approvals (`PluginApprovalStore`, 10-minute TTL) MUST preserve CoByte's tiered security boundary; remote surfaces may display status or perform actions strictly within the host's explicit device-access and approval policies.
+
+## Capabilities
+
+### New Capabilities
+
+- `remote-full-rpc-tunnel`: Backward-compatible dual-mode E2EE protocol extensions covering incremental text delta + rich `turnItems` SSE, 64 KB AEAD chunked `media.upload`, broadened `actionToken` for `deviceAccess === "full"`, and `/v1/remote/ws-tunnel` E2EE full-RPC + PTY frame multiplexing gated by `full` PoP authentication.
+- `ios-native-cockpit`: Native `CoByteCore` resilience engine (`AppConnectionManager`, wired `LanDirectController`, multi-host `SessionKeychain`, encrypted `PersistentOutbox`, debounced `LocalSnapshotCache`) and four-layer `CoByteUI` cockpit (L1 block-frozen stream, L2 62pt Thumb Dock + 8pt switcher strip, QR + FaceID, Project/Worktree/Thread/Subagent tree, and mutually exclusive Super Composer + Pending Decision Tray).
+- `ios-webcore-workbench`: Native ANSI/VT100 PTY terminal with 2-row 44pt virtual accessory bar plus pre-warmed sandboxed `WKWebView` workbench in S/M/L persistent sheet detents powered by isolated `apps/web/ios-embed.html` + `iOSBridgePlatformLayer` and native `QLPreviewController` Quick Look.
+- `ios-ecosystem-and-ci`: ActivityKit Live Activities, WidgetKit widgets, Share Extension, iPad `NavigationSplitView` (`TARGETED_DEVICE_FAMILY: "1,2"`), and automated GitHub Actions native `ios/XcodeApp` XcodeGen + SwiftPM build, test, and TestFlight release pipeline.
+
+### Modified Capabilities
+
+- Extends `remote-session` and `lan-direct` (from `cobyte-remote-connectivity-and-push`) in a strictly backward-compatible manner so existing Phase 1 `chat`-access clients and `/v1/remote/exchange` + `/v1/remote/events` consumers continue operating without breaking changes.
+
+## Impact
+
+- **Server & Relay**: `plugins/plugin-remote-gateway/src/`, `apps/server/src/plugins/RemoteGatewayHttp.ts`, `apps/server/src/plugins/RemoteOrchestration.ts`, `packages/contracts/src/`, `packages/surface-bridge/src/`, `infra/cobyte-relay/`.
+- **Isolated Web Embed**: `apps/web/ios-embed.html`, `apps/web/vite.ios-embed.config.ts` (or isolated profile), `apps/web/src/ios-embed/` (`iOSBridgePlatformLayer` and embed bootstrap) — strictly additive, zero mutation to `WorkspaceDockShell` or `apps/desktop`.
+- **Native iOS**: `ios/Package.swift`, `ios/Sources/CoByteCore/`, `ios/Sources/CoByteUI/`, `ios/Sources/CoBytePluginUI/`, `ios/Sources/CoByteApp/`, `ios/Tests/CoByteCoreTests/`, `ios/XcodeApp/` (`project.yml`, `App/`, `NotificationServiceExtension/`, plus new Widget/LiveActivity and Share Extension targets).
+- **CI & Tooling**: `.github/workflows/` native iOS build/test/TestFlight workflows and i18n catalog sync (`node scripts/i18n-check.ts`) for any new user-facing web strings.

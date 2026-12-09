@@ -105,15 +105,220 @@ public struct RelayConnectionMetadata: Codable, Equatable, Sendable {
     }
 
     public func makeConfiguration() -> RelayClientConfiguration {
-        RelayClientConfiguration(
+        let isPrivateLanHTTP =
+            baseURL.scheme?.lowercased() == "http"
+            && LanDirectController.isPrivateLanAddress(baseURL.host ?? "")
+        return RelayClientConfiguration(
             baseURL: baseURL,
             routeToken: routeToken,
-            deviceToken: deviceToken
+            deviceToken: deviceToken,
+            allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
         )
     }
 }
 
-/// Keychain-backed persistence for paired `RemoteSession` credentials.
+/// Codable representation of a paired client E2EE `RemoteSession` stored inside the Keychain vault.
+public struct SerializedClientSession: Codable, Equatable, Sendable {
+    public static let currentVersion = 1
+
+    public let version: Int
+    public let deviceId: String
+    public let signingKey: String
+    public let writeKeyData: Data
+    public let readKeyData: Data
+    public let identityRawRepresentation: Data
+
+    public init(
+        version: Int = SerializedClientSession.currentVersion,
+        deviceId: String,
+        signingKey: String,
+        writeKeyData: Data,
+        readKeyData: Data,
+        identityRawRepresentation: Data
+    ) {
+        self.version = version
+        self.deviceId = deviceId
+        self.signingKey = signingKey
+        self.writeKeyData = writeKeyData
+        self.readKeyData = readKeyData
+        self.identityRawRepresentation = identityRawRepresentation
+    }
+
+    public init(session: RemoteSession) throws {
+        let writeKeyData = session.writeKey.withUnsafeBytes { Data($0) }
+        let readKeyData = session.readKey.withUnsafeBytes { Data($0) }
+        guard writeKeyData.count == KeyDerivation.aes256KeyByteCount,
+              readKeyData.count == KeyDerivation.aes256KeyByteCount
+        else {
+            throw SessionKeychainError.invalidKeyMaterial
+        }
+        self.init(
+            version: Self.currentVersion,
+            deviceId: session.deviceId,
+            signingKey: session.signingKey,
+            writeKeyData: writeKeyData,
+            readKeyData: readKeyData,
+            identityRawRepresentation: session.identity.rawRepresentation
+        )
+    }
+
+    public func toRemoteSession() throws -> RemoteSession {
+        guard version == Self.currentVersion,
+              writeKeyData.count == KeyDerivation.aes256KeyByteCount,
+              readKeyData.count == KeyDerivation.aes256KeyByteCount
+        else {
+            throw SessionKeychainError.invalidKeyMaterial
+        }
+        let identity: P256.Signing.PrivateKey
+        do {
+            identity = try P256.Signing.PrivateKey(rawRepresentation: identityRawRepresentation)
+        } catch {
+            throw SessionKeychainError.invalidKeyMaterial
+        }
+        return RemoteSession(
+            deviceId: deviceId,
+            signingKey: signingKey,
+            writeKey: SymmetricKey(data: writeKeyData),
+            readKey: SymmetricKey(data: readKeyData),
+            identity: identity
+        )
+    }
+}
+
+/// Non-secret summary of a paired CoByte host cached in memory and stored in `hosts.index`.
+public struct VaultHostSummary: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let hostId: String
+    public let label: String
+    public let environmentId: String?
+    public let relayURL: URL
+    public let lastKnownLanURL: URL?
+    public let deviceAccess: String?
+    public let deviceId: String
+    public let pairedAtMs: UInt64
+    public let lastConnectedAtMs: UInt64?
+
+    public var id: String { hostId }
+
+    public init(
+        hostId: String,
+        label: String,
+        environmentId: String? = nil,
+        relayURL: URL,
+        lastKnownLanURL: URL? = nil,
+        deviceAccess: String? = nil,
+        deviceId: String,
+        pairedAtMs: UInt64,
+        lastConnectedAtMs: UInt64? = nil
+    ) {
+        self.hostId = hostId
+        self.label = label
+        self.environmentId = environmentId
+        self.relayURL = relayURL
+        self.lastKnownLanURL = lastKnownLanURL
+        self.deviceAccess = deviceAccess
+        self.deviceId = deviceId
+        self.pairedAtMs = pairedAtMs
+        self.lastConnectedAtMs = lastConnectedAtMs
+    }
+}
+
+/// Complete multi-host Keychain record pairing a host's metadata with its E2EE `RemoteSession`.
+public struct VaultHostRecord: Equatable, Sendable {
+    public let hostId: String
+    public let label: String
+    public let environmentId: String?
+    public let relayURL: URL
+    public let routeToken: String
+    public let deviceToken: String?
+    public let lastKnownLanURL: URL?
+    public let deviceAccess: String?
+    public let pairedAtMs: UInt64
+    public let lastConnectedAtMs: UInt64?
+    public let session: RemoteSession
+
+    public init(
+        hostId: String,
+        label: String,
+        environmentId: String? = nil,
+        relayURL: URL,
+        routeToken: String,
+        deviceToken: String? = nil,
+        lastKnownLanURL: URL? = nil,
+        deviceAccess: String? = nil,
+        pairedAtMs: UInt64 = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)),
+        lastConnectedAtMs: UInt64? = nil,
+        session: RemoteSession
+    ) {
+        self.hostId = hostId
+        self.label = label
+        self.environmentId = environmentId
+        self.relayURL = relayURL
+        self.routeToken = routeToken
+        self.deviceToken = deviceToken
+        self.lastKnownLanURL = lastKnownLanURL
+        self.deviceAccess = deviceAccess
+        self.pairedAtMs = pairedAtMs
+        self.lastConnectedAtMs = lastConnectedAtMs
+        self.session = session
+    }
+
+    public var summary: VaultHostSummary {
+        VaultHostSummary(
+            hostId: hostId,
+            label: label,
+            environmentId: environmentId,
+            relayURL: relayURL,
+            lastKnownLanURL: lastKnownLanURL,
+            deviceAccess: deviceAccess,
+            deviceId: session.deviceId,
+            pairedAtMs: pairedAtMs,
+            lastConnectedAtMs: lastConnectedAtMs
+        )
+    }
+
+    public func makeConnectionMetadata() -> RelayConnectionMetadata {
+        RelayConnectionMetadata(
+            baseURL: relayURL,
+            routeToken: routeToken,
+            deviceToken: deviceToken,
+            hostLabel: label,
+            environmentId: environmentId
+        )
+    }
+
+    public func makeConfiguration() -> RelayClientConfiguration {
+        let isPrivateLanHTTP =
+            relayURL.scheme?.lowercased() == "http"
+            && LanDirectController.isPrivateLanAddress(relayURL.host ?? "")
+        return RelayClientConfiguration(
+            baseURL: relayURL,
+            routeToken: routeToken,
+            deviceToken: deviceToken,
+            allowVerifiedPrivateLanHTTP: isPrivateLanHTTP
+        )
+    }
+
+    public static func == (lhs: VaultHostRecord, rhs: VaultHostRecord) -> Bool {
+        lhs.hostId == rhs.hostId
+            && lhs.label == rhs.label
+            && lhs.environmentId == rhs.environmentId
+            && lhs.relayURL == rhs.relayURL
+            && lhs.routeToken == rhs.routeToken
+            && lhs.deviceToken == rhs.deviceToken
+            && lhs.lastKnownLanURL == rhs.lastKnownLanURL
+            && lhs.deviceAccess == rhs.deviceAccess
+            && lhs.pairedAtMs == rhs.pairedAtMs
+            && lhs.lastConnectedAtMs == rhs.lastConnectedAtMs
+            && lhs.session.deviceId == rhs.session.deviceId
+            && lhs.session.signingKey == rhs.session.signingKey
+            && lhs.session.writeKey.withUnsafeBytes { Data($0) } == rhs.session.writeKey.withUnsafeBytes { Data($0) }
+            && lhs.session.readKey.withUnsafeBytes { Data($0) } == rhs.session.readKey.withUnsafeBytes { Data($0) }
+            && lhs.session.identity.rawRepresentation == rhs.session.identity.rawRepresentation
+    }
+}
+
+/// Keychain-backed persistence for single-host legacy sessions and the multi-host E2EE vault
+/// (`hosts.index` + `session.<hostId>`).
 public struct SessionKeychain: Sendable {
     public static let defaultService = "com.cobyte.ios.remote-session"
     public static let defaultAccessibility: String = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
@@ -123,15 +328,29 @@ public struct SessionKeychain: Sendable {
 
     private static let currentSessionPointerAccount = "session.current"
     private static let currentConnectionMetadataAccount = "session.current.connection"
-    private static let payloadVersion = 1
+    private static let hostsIndexAccount = "hosts.index"
+    private static let vaultIndexVersion = 1
+    private static let storedHostVersion = 1
 
-    private struct StoredSessionPayload: Codable {
+    private struct VaultHostsIndex: Codable {
+        var version: Int
+        var activeHostId: String?
+        var hosts: [VaultHostSummary]
+    }
+
+    private struct StoredHostRecord: Codable {
         let version: Int
-        let deviceId: String
-        let signingKey: String
-        let writeKeyData: Data
-        let readKeyData: Data
-        let identityRawRepresentation: Data
+        let hostId: String
+        let label: String
+        let environmentId: String?
+        let relayURL: URL
+        let routeToken: String
+        let deviceToken: String?
+        let lastKnownLanURL: URL?
+        let deviceAccess: String?
+        let pairedAtMs: UInt64
+        let lastConnectedAtMs: UInt64?
+        let session: SerializedClientSession
     }
 
     public let service: String
@@ -159,6 +378,239 @@ public struct SessionKeychain: Sendable {
             storage: SecurityKeychainStorage(accessGroup: accessGroup)
         )
     }
+
+    // MARK: - Multi-Host Vault APIs
+
+    /// Builds the Keychain account key for a multi-host vault record (`session.<hostId>`).
+    public static func hostAccountKey(hostId: String) throws -> String {
+        let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != "current",
+              trimmed != "current.connection"
+        else {
+            throw SessionKeychainError.invalidAccountKey
+        }
+        return "session.\(trimmed)"
+    }
+
+    /// Saves or updates a paired host in the multi-host Keychain vault.
+    @discardableResult
+    public func saveHost(
+        _ record: VaultHostRecord,
+        makeActive: Bool = true
+    ) throws -> VaultHostSummary {
+        let trimmedHostId = record.hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHostId.isEmpty else {
+            throw SessionKeychainError.invalidAccountKey
+        }
+        let accountKey = try Self.hostAccountKey(hostId: trimmedHostId)
+        let serializedSession = try SerializedClientSession(session: record.session)
+        let stored = StoredHostRecord(
+            version: Self.storedHostVersion,
+            hostId: trimmedHostId,
+            label: record.label,
+            environmentId: record.environmentId,
+            relayURL: record.relayURL,
+            routeToken: record.routeToken,
+            deviceToken: record.deviceToken,
+            lastKnownLanURL: record.lastKnownLanURL,
+            deviceAccess: record.deviceAccess,
+            pairedAtMs: record.pairedAtMs,
+            lastConnectedAtMs: record.lastConnectedAtMs,
+            session: serializedSession
+        )
+        let encodedHost: Data
+        do {
+            encodedHost = try JSONEncoder().encode(stored)
+        } catch {
+            throw SessionKeychainError.encodingFailed
+        }
+        try storage.save(
+            data: encodedHost,
+            service: service,
+            account: accountKey,
+            accessible: accessibility
+        )
+
+        var index = try loadOrMigrateIndex()
+        let summary = VaultHostSummary(
+            hostId: trimmedHostId,
+            label: record.label,
+            environmentId: record.environmentId,
+            relayURL: record.relayURL,
+            lastKnownLanURL: record.lastKnownLanURL,
+            deviceAccess: record.deviceAccess,
+            deviceId: record.session.deviceId,
+            pairedAtMs: record.pairedAtMs,
+            lastConnectedAtMs: record.lastConnectedAtMs
+        )
+        if let existingIdx = index.hosts.firstIndex(where: { $0.hostId == trimmedHostId }) {
+            index.hosts[existingIdx] = summary
+        } else {
+            index.hosts.append(summary)
+        }
+        if makeActive || index.activeHostId == nil {
+            index.activeHostId = trimmedHostId
+        }
+        try persistIndex(index)
+
+        if index.activeHostId == trimmedHostId {
+            try syncLegacyActivePointers(accountKey: accountKey, metadata: record.makeConnectionMetadata())
+        }
+        return summary
+    }
+
+    /// Lists all paired hosts stored in the vault, automatically migrating any legacy `session.current` record.
+    public func listHosts() throws -> [VaultHostSummary] {
+        try loadOrMigrateIndex().hosts
+    }
+
+    /// Returns the currently active `hostId` in the multi-host vault, or `nil` when unpaired.
+    public func activeHostId() throws -> String? {
+        try loadOrMigrateIndex().activeHostId
+    }
+
+    /// Switches the active host pointer and mirrors it to legacy current-session pointers for backward compatibility.
+    @discardableResult
+    public func setActiveHost(hostId: String) throws -> VaultHostRecord {
+        let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SessionKeychainError.invalidAccountKey
+        }
+        guard let record = try loadHost(hostId: trimmed) else {
+            throw SessionKeychainError.invalidAccountKey
+        }
+        var index = try loadOrMigrateIndex()
+        index.activeHostId = trimmed
+        if !index.hosts.contains(where: { $0.hostId == trimmed }) {
+            index.hosts.append(record.summary)
+        }
+        try persistIndex(index)
+
+        let accountKey = try Self.hostAccountKey(hostId: trimmed)
+        try syncLegacyActivePointers(accountKey: accountKey, metadata: record.makeConnectionMetadata())
+        return record
+    }
+
+    /// Loads a full multi-host record by `hostId`, or `nil` when absent.
+    public func loadHost(hostId: String) throws -> VaultHostRecord? {
+        _ = try loadOrMigrateIndex()
+        let accountKey = try Self.hostAccountKey(hostId: hostId)
+        guard let data = try storage.load(service: service, account: accountKey) else {
+            return nil
+        }
+        return try decodeStoredHostRecord(data)
+    }
+
+    /// Loads the currently active host record from the multi-host vault (migrating legacy state if needed).
+    public func loadActiveHost() throws -> VaultHostRecord? {
+        let index = try loadOrMigrateIndex()
+        guard let activeId = index.activeHostId else {
+            return nil
+        }
+        return try loadHost(hostId: activeId)
+    }
+
+    /// Loads the E2EE `RemoteSession` for a specific `hostId` (used by multi-host switching & NSE decryption).
+    public func loadSession(forHostId hostId: String) throws -> RemoteSession? {
+        try loadHost(hostId: hostId)?.session
+    }
+
+    /// Loads the E2EE `RemoteSession` matching a `deviceId` across all hosts in the vault or legacy pointer.
+    public func loadSession(forDeviceId deviceId: String) throws -> RemoteSession? {
+        let trimmed = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let index = try loadOrMigrateIndex()
+        if let match = index.hosts.first(where: { $0.deviceId == trimmed }),
+           let host = try loadHost(hostId: match.hostId)
+        {
+            return host.session
+        }
+        if let current = try loadCurrentSession(), current.deviceId == trimmed {
+            return current
+        }
+        return nil
+    }
+
+    /// Loads all stored `RemoteSession`s across every paired host (active host first) so the NSE can
+    /// decrypt lock-screen APNs notifications arriving from any paired PC.
+    public func loadAllSessions() throws -> [RemoteSession] {
+        let index = try loadOrMigrateIndex()
+        var orderedIds: [String] = []
+        if let activeId = index.activeHostId {
+            orderedIds.append(activeId)
+        }
+        for summary in index.hosts where !orderedIds.contains(summary.hostId) {
+            orderedIds.append(summary.hostId)
+        }
+
+        var sessions: [RemoteSession] = []
+        var seenDeviceIds: Set<String> = []
+        for hostId in orderedIds {
+            if let host = try? loadHost(hostId: hostId),
+               seenDeviceIds.insert(host.session.deviceId).inserted
+            {
+                sessions.append(host.session)
+            }
+        }
+        if let current = try? loadCurrentSession(),
+           seenDeviceIds.insert(current.deviceId).inserted
+        {
+            sessions.append(current)
+        }
+        return sessions
+    }
+
+    /// Updates mutable host metadata (label, last known LAN URL, deviceAccess, lastConnectedAtMs) without rewriting E2EE keys.
+    @discardableResult
+    public func updateHostMetadata(
+        hostId: String,
+        label: String? = nil,
+        lastKnownLanURL: URL?? = nil,
+        deviceAccess: String?? = nil,
+        lastConnectedAtMs: UInt64? = nil
+    ) throws -> VaultHostSummary? {
+        guard let existing = try loadHost(hostId: hostId) else {
+            return nil
+        }
+        let updated = VaultHostRecord(
+            hostId: existing.hostId,
+            label: label ?? existing.label,
+            environmentId: existing.environmentId,
+            relayURL: existing.relayURL,
+            routeToken: existing.routeToken,
+            deviceToken: existing.deviceToken,
+            lastKnownLanURL: lastKnownLanURL ?? existing.lastKnownLanURL,
+            deviceAccess: deviceAccess ?? existing.deviceAccess,
+            pairedAtMs: existing.pairedAtMs,
+            lastConnectedAtMs: lastConnectedAtMs ?? existing.lastConnectedAtMs,
+            session: existing.session
+        )
+        let isActive = (try activeHostId()) == existing.hostId
+        return try saveHost(updated, makeActive: isActive)
+    }
+
+    /// Removes a paired host from the vault. If it was active, promotes the next paired host or clears legacy pointers.
+    public func deleteHost(hostId: String) throws {
+        var index = try loadOrMigrateIndex()
+        let accountKey = try Self.hostAccountKey(hostId: hostId)
+        try storage.delete(service: service, account: accountKey)
+        index.hosts.removeAll { $0.hostId == hostId }
+
+        if index.activeHostId == hostId {
+            index.activeHostId = index.hosts.first?.hostId
+            if let nextId = index.activeHostId, let nextHost = try loadHost(hostId: nextId) {
+                let nextKey = try Self.hostAccountKey(hostId: nextId)
+                try syncLegacyActivePointers(accountKey: nextKey, metadata: nextHost.makeConnectionMetadata())
+            } else {
+                try storage.delete(service: service, account: Self.currentSessionPointerAccount)
+                try storage.delete(service: service, account: Self.currentConnectionMetadataAccount)
+            }
+        }
+        try persistIndex(index)
+    }
+
+    // MARK: - Backward-Compatible Single-Host APIs
 
     /// Builds a stable Keychain account key scoped to device and optional invite identifier.
     public static func accountKey(deviceId: String, inviteId: String? = nil) throws -> String {
@@ -228,10 +680,18 @@ public struct SessionKeychain: Sendable {
 
     /// Loads the currently active persisted `RemoteSession`, or returns `nil` when unpaired.
     public func loadCurrentSession() throws -> RemoteSession? {
-        guard let accountKey = try loadCurrentAccountKey() else {
-            return nil
+        if let accountKey = try loadCurrentAccountKey(),
+           let session = try load(accountKey: accountKey)
+        {
+            return session
         }
-        return try load(accountKey: accountKey)
+        if let rawIndex = try loadRawIndexIfPresent(),
+           let activeHostId = rawIndex.activeHostId,
+           let host = try loadHost(hostId: activeHostId)
+        {
+            return host.session
+        }
+        return nil
     }
 
     /// Deletes a persisted `RemoteSession` by device and optional invite ID.
@@ -253,6 +713,10 @@ public struct SessionKeychain: Sendable {
     public func deleteCurrentSession() throws {
         if let accountKey = try loadCurrentAccountKey() {
             try storage.delete(service: service, account: accountKey)
+        }
+        if let rawIndex = try loadRawIndexIfPresent(), let activeId = rawIndex.activeHostId {
+            try deleteHost(hostId: activeId)
+            return
         }
         try storage.delete(service: service, account: Self.currentSessionPointerAccount)
         try storage.delete(service: service, account: Self.currentConnectionMetadataAccount)
@@ -276,22 +740,153 @@ public struct SessionKeychain: Sendable {
 
     /// Loads persisted Relay endpoint metadata for the active session, or returns `nil` when absent.
     public func loadConnectionMetadata() throws -> RelayConnectionMetadata? {
-        guard let data = try storage.load(
+        if let data = try storage.load(
             service: service,
             account: Self.currentConnectionMetadataAccount
-        ) else {
-            return nil
+        ) {
+            do {
+                return try JSONDecoder().decode(RelayConnectionMetadata.self, from: data)
+            } catch {
+                throw SessionKeychainError.decodingFailed
+            }
         }
-        do {
-            return try JSONDecoder().decode(RelayConnectionMetadata.self, from: data)
-        } catch {
-            throw SessionKeychainError.decodingFailed
+        if let rawIndex = try loadRawIndexIfPresent(),
+           let activeHostId = rawIndex.activeHostId,
+           let host = try loadHost(hostId: activeHostId)
+        {
+            return host.makeConnectionMetadata()
         }
+        return nil
     }
 
     /// Deletes persisted Relay connection metadata for the active session.
     public func deleteConnectionMetadata() throws {
         try storage.delete(service: service, account: Self.currentConnectionMetadataAccount)
+    }
+
+    // MARK: - Internal Vault Helpers & Legacy Migration
+
+    private func loadRawIndexIfPresent() throws -> VaultHostsIndex? {
+        guard let data = try storage.load(service: service, account: Self.hostsIndexAccount) else {
+            return nil
+        }
+        do {
+            return try JSONDecoder().decode(VaultHostsIndex.self, from: data)
+        } catch {
+            throw SessionKeychainError.decodingFailed
+        }
+    }
+
+    private func loadOrMigrateIndex() throws -> VaultHostsIndex {
+        if let existing = try loadRawIndexIfPresent() {
+            return existing
+        }
+
+        // Seamless one-time migration from legacy `session.current` + `session.current.connection`.
+        if let legacyKey = try loadCurrentAccountKey(),
+           let legacySession = try load(accountKey: legacyKey)
+        {
+            let legacyMeta = try? loadConnectionMetadata()
+            let derivedHostId: String
+            if let envId = legacyMeta?.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !envId.isEmpty
+            {
+                derivedHostId = envId
+            } else {
+                derivedHostId = "legacy-\(legacySession.deviceId)"
+            }
+            let relayURL = legacyMeta?.baseURL ?? URL(string: "https://relay.cobyte.invalid")!
+            let label = legacyMeta?.hostLabel
+                ?? legacyMeta?.baseURL.host
+                ?? "Paired Host"
+            let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+
+            let migrated = VaultHostRecord(
+                hostId: derivedHostId,
+                label: label,
+                environmentId: legacyMeta?.environmentId,
+                relayURL: relayURL,
+                routeToken: legacyMeta?.routeToken ?? "",
+                deviceToken: legacyMeta?.deviceToken,
+                lastKnownLanURL: nil,
+                deviceAccess: nil,
+                pairedAtMs: nowMs,
+                lastConnectedAtMs: nowMs,
+                session: legacySession
+            )
+            let hostKey = try Self.hostAccountKey(hostId: derivedHostId)
+            let serialized = try SerializedClientSession(session: legacySession)
+            let stored = StoredHostRecord(
+                version: Self.storedHostVersion,
+                hostId: migrated.hostId,
+                label: migrated.label,
+                environmentId: migrated.environmentId,
+                relayURL: migrated.relayURL,
+                routeToken: migrated.routeToken,
+                deviceToken: migrated.deviceToken,
+                lastKnownLanURL: migrated.lastKnownLanURL,
+                deviceAccess: migrated.deviceAccess,
+                pairedAtMs: migrated.pairedAtMs,
+                lastConnectedAtMs: migrated.lastConnectedAtMs,
+                session: serialized
+            )
+            let encodedHost: Data
+            do {
+                encodedHost = try JSONEncoder().encode(stored)
+            } catch {
+                throw SessionKeychainError.encodingFailed
+            }
+            try storage.save(
+                data: encodedHost,
+                service: service,
+                account: hostKey,
+                accessible: accessibility
+            )
+
+            let migratedIndex = VaultHostsIndex(
+                version: Self.vaultIndexVersion,
+                activeHostId: migrated.hostId,
+                hosts: [migrated.summary]
+            )
+            try persistIndex(migratedIndex)
+            return migratedIndex
+        }
+
+        return VaultHostsIndex(
+            version: Self.vaultIndexVersion,
+            activeHostId: nil,
+            hosts: []
+        )
+    }
+
+    private func persistIndex(_ index: VaultHostsIndex) throws {
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(index)
+        } catch {
+            throw SessionKeychainError.encodingFailed
+        }
+        try storage.save(
+            data: data,
+            service: service,
+            account: Self.hostsIndexAccount,
+            accessible: accessibility
+        )
+    }
+
+    private func syncLegacyActivePointers(
+        accountKey: String,
+        metadata: RelayConnectionMetadata
+    ) throws {
+        try storage.save(
+            data: Data(accountKey.utf8),
+            service: service,
+            account: Self.currentSessionPointerAccount,
+            accessible: accessibility
+        )
+        if !metadata.routeToken.isEmpty {
+            try saveConnectionMetadata(metadata)
+        }
     }
 
     private func loadCurrentAccountKey() throws -> String? {
@@ -311,7 +906,8 @@ public struct SessionKeychain: Sendable {
         let trimmed = accountKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               trimmed != Self.currentSessionPointerAccount,
-              trimmed != Self.currentConnectionMetadataAccount
+              trimmed != Self.currentConnectionMetadataAccount,
+              trimmed != Self.hostsIndexAccount
         else {
             throw SessionKeychainError.invalidAccountKey
         }
@@ -319,21 +915,7 @@ public struct SessionKeychain: Sendable {
     }
 
     private func encode(_ session: RemoteSession) throws -> Data {
-        let writeKeyData = session.writeKey.withUnsafeBytes { Data($0) }
-        let readKeyData = session.readKey.withUnsafeBytes { Data($0) }
-        guard writeKeyData.count == KeyDerivation.aes256KeyByteCount,
-              readKeyData.count == KeyDerivation.aes256KeyByteCount
-        else {
-            throw SessionKeychainError.invalidKeyMaterial
-        }
-        let payload = StoredSessionPayload(
-            version: Self.payloadVersion,
-            deviceId: session.deviceId,
-            signingKey: session.signingKey,
-            writeKeyData: writeKeyData,
-            readKeyData: readKeyData,
-            identityRawRepresentation: session.identity.rawRepresentation
-        )
+        let payload = try SerializedClientSession(session: session)
         do {
             return try JSONEncoder().encode(payload)
         } catch {
@@ -342,30 +924,38 @@ public struct SessionKeychain: Sendable {
     }
 
     private func decode(_ data: Data) throws -> RemoteSession {
-        let payload: StoredSessionPayload
+        if let hostRecord = try? JSONDecoder().decode(StoredHostRecord.self, from: data) {
+            return try hostRecord.session.toRemoteSession()
+        }
+        let payload: SerializedClientSession
         do {
-            payload = try JSONDecoder().decode(StoredSessionPayload.self, from: data)
+            payload = try JSONDecoder().decode(SerializedClientSession.self, from: data)
         } catch {
             throw SessionKeychainError.decodingFailed
         }
-        guard payload.version == Self.payloadVersion,
-              payload.writeKeyData.count == KeyDerivation.aes256KeyByteCount,
-              payload.readKeyData.count == KeyDerivation.aes256KeyByteCount
-        else {
-            throw SessionKeychainError.invalidKeyMaterial
-        }
-        let identity: P256.Signing.PrivateKey
+        return try payload.toRemoteSession()
+    }
+
+    private func decodeStoredHostRecord(_ data: Data) throws -> VaultHostRecord {
+        let stored: StoredHostRecord
         do {
-            identity = try P256.Signing.PrivateKey(rawRepresentation: payload.identityRawRepresentation)
+            stored = try JSONDecoder().decode(StoredHostRecord.self, from: data)
         } catch {
-            throw SessionKeychainError.invalidKeyMaterial
+            throw SessionKeychainError.decodingFailed
         }
-        return RemoteSession(
-            deviceId: payload.deviceId,
-            signingKey: payload.signingKey,
-            writeKey: SymmetricKey(data: payload.writeKeyData),
-            readKey: SymmetricKey(data: payload.readKeyData),
-            identity: identity
+        let session = try stored.session.toRemoteSession()
+        return VaultHostRecord(
+            hostId: stored.hostId,
+            label: stored.label,
+            environmentId: stored.environmentId,
+            relayURL: stored.relayURL,
+            routeToken: stored.routeToken,
+            deviceToken: stored.deviceToken,
+            lastKnownLanURL: stored.lastKnownLanURL,
+            deviceAccess: stored.deviceAccess,
+            pairedAtMs: stored.pairedAtMs,
+            lastConnectedAtMs: stored.lastConnectedAtMs,
+            session: session
         )
     }
 }

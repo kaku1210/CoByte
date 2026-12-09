@@ -6,7 +6,7 @@ extension RemoteSession: @unchecked Sendable {}
 extension KeyDerivation.PairResult: @unchecked Sendable {}
 
 /// Sendable JSON value used to construct typed `RemoteRequest` operation parameter payloads.
-public enum RelayJSONValue: Equatable, Sendable {
+public enum RelayJSONValue: Equatable, Hashable, Sendable {
     case null
     case bool(Bool)
     case int(Int64)
@@ -77,6 +77,37 @@ public struct RelayStreamEvent: Equatable, Sendable {
         self.threadId = threadId
         self.seq = seq
         self.payload = payload
+    }
+
+    /// Decodes the event payload as a `RelayStreamEventPayload` (supports both delta and snapshot frames).
+    public func decodedPayload() -> RelayStreamEventPayload? {
+        try? JSONDecoder().decode(RelayStreamEventPayload.self, from: payload)
+    }
+
+    /// Decodes the event payload as an incremental text delta when `kind == "delta"`.
+    public func decodedDelta() -> RelayStreamDeltaPayload? {
+        guard let decoded = try? JSONDecoder().decode(RelayStreamDeltaPayload.self, from: payload),
+              decoded.kind == "delta"
+        else {
+            return nil
+        }
+        return decoded
+    }
+
+    /// True when this event carries an incremental token/text delta frame (`kind == "delta"`).
+    public var isDelta: Bool {
+        decodedDelta() != nil
+    }
+
+    /// Decodes the event into either an incremental `.delta` or a structural `.snapshot` frame.
+    public func decodedFrame() -> RelayDecodedStreamFrame? {
+        if let delta = decodedDelta() {
+            return .delta(delta)
+        }
+        if let snapshot = decodedPayload() {
+            return .snapshot(snapshot)
+        }
+        return nil
     }
 }
 
@@ -413,38 +444,10 @@ internal struct SSEEventParser: Sendable {
     }
 }
 
-// MARK: - Default URLSession + URLSessionStreamTask Transport
+// MARK: - Default HTTP/2 URLSession.bytes Transport
 
-/// Delegate handling redirect blocking and `URLSessionStreamTask` lifecycle events.
-internal final class RelayStreamSessionDelegate: NSObject, URLSessionStreamDelegate, @unchecked Sendable {
-    private struct TaskState {
-        var readClosed = false
-        var writeClosed = false
-        var betterRouteDiscovered = false
-        var completionError: Swift.Error?
-    }
-
-    private let lock = NSLock()
-    private var states: [Int: TaskState] = [:]
-
-    func register(taskIdentifier: Int) {
-        lock.lock()
-        states[taskIdentifier] = TaskState()
-        lock.unlock()
-    }
-
-    func unregister(taskIdentifier: Int) {
-        lock.lock()
-        states.removeValue(forKey: taskIdentifier)
-        lock.unlock()
-    }
-
-    func completionError(for taskIdentifier: Int) -> Swift.Error? {
-        lock.lock()
-        defer { lock.unlock() }
-        return states[taskIdentifier]?.completionError
-    }
-
+/// Delegate blocking HTTP redirects so bearer route credentials are never forwarded across origins.
+internal final class RelayRedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -455,45 +458,90 @@ internal final class RelayStreamSessionDelegate: NSObject, URLSessionStreamDeleg
         // Relay routes never follow HTTP redirects to protect bearer credentials.
         completionHandler(nil)
     }
+}
 
-    func urlSession(_ session: URLSession, readClosedFor streamTask: URLSessionStreamTask) {
+/// Thread-safe idle keepalive watchdog that aborts a stalled HTTP/2 SSE `URLSession.AsyncBytes` stream
+/// when no bytes (including `: keepalive` comments) arrive within `idleTimeout`.
+private final class StreamIdleWatchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timerTask: Task<Void, Never>?
+    private var idleTimedOut = false
+    private var cancelled = false
+
+    var didTimeOut: Bool {
         lock.lock()
-        states[streamTask.taskIdentifier, default: TaskState()].readClosed = true
-        lock.unlock()
+        defer { lock.unlock() }
+        return idleTimedOut
     }
 
-    func urlSession(_ session: URLSession, writeClosedFor streamTask: URLSessionStreamTask) {
+    func arm(timeout: TimeInterval, onTimeout: @escaping @Sendable () -> Void) {
+        let clamped = max(0.05, min(timeout, 3600.0))
+        let delayNs = UInt64(clamped * 1_000_000_000.0)
         lock.lock()
-        states[streamTask.taskIdentifier, default: TaskState()].writeClosed = true
-        lock.unlock()
-    }
-
-    func urlSession(_ session: URLSession, betterRouteDiscoveredFor streamTask: URLSessionStreamTask) {
-        lock.lock()
-        states[streamTask.taskIdentifier, default: TaskState()].betterRouteDiscovered = true
-        lock.unlock()
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        if let error {
-            states[task.taskIdentifier, default: TaskState()].completionError = error
+        if cancelled {
+            lock.unlock()
+            return
         }
+        let previous = timerTask
+        let next = Task.detached { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delayNs)
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.triggerTimeout(onTimeout: onTimeout)
+        }
+        timerTask = next
         lock.unlock()
+        previous?.cancel()
+    }
+
+    func invalidate() {
+        lock.lock()
+        cancelled = true
+        let previous = timerTask
+        timerTask = nil
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    private func triggerTimeout(onTimeout: @Sendable () -> Void) {
+        lock.lock()
+        guard !cancelled, !idleTimedOut else {
+            lock.unlock()
+            return
+        }
+        idleTimedOut = true
+        timerTask = nil
+        lock.unlock()
+        onTimeout()
     }
 }
 
-/// Default `RelayTransport` using `URLSession` for `/v1/remote/exchange` and
-/// `URLSessionStreamTask` + `URLSessionStreamDelegate` for `/v1/remote/events` SSE streaming.
+private struct UncheckedBytesResponseBox: @unchecked Sendable {
+    let bytes: URLSession.AsyncBytes
+    let response: URLResponse
+}
+
+private struct UncheckedBytesStreamBox: @unchecked Sendable {
+    let bytes: URLSession.AsyncBytes
+}
+
+/// Default `RelayTransport` using `URLSession` for `/v1/remote/exchange` and HTTP/2-capable
+/// `URLSession.bytes(for:)` with explicit idle-keepalive detection for `/v1/remote/events`.
 public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable {
+    private static let maxErrorBodyBytes = 4096
+    private static let sseFlushChunkBytes = 4096
+
     private let session: URLSession
-    private let delegate: RelayStreamSessionDelegate?
+    private let delegate: RelayRedirectBlockingDelegate?
     private let ownsSession: Bool
 
     public init(session: URLSession? = nil) {
         if let session {
             self.session = session
-            self.delegate = session.delegate as? RelayStreamSessionDelegate
+            self.delegate = session.delegate as? RelayRedirectBlockingDelegate
             self.ownsSession = false
         } else {
             let configuration = URLSessionConfiguration.ephemeral
@@ -502,7 +550,9 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
             configuration.urlCache = nil
             configuration.httpCookieStorage = nil
             configuration.httpShouldSetCookies = false
-            let delegate = RelayStreamSessionDelegate()
+            configuration.timeoutIntervalForRequest = 30.0
+            configuration.timeoutIntervalForResource = 0
+            let delegate = RelayRedirectBlockingDelegate()
             self.delegate = delegate
             self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
             self.ownsSession = true
@@ -516,26 +566,14 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
     }
 
     public func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
-        var urlRequest = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: request.timeout)
-        urlRequest.httpMethod = "POST"
-        urlRequest.httpBody = request.body
-        for (name, value) in request.headers {
-            urlRequest.setValue(value, forHTTPHeaderField: name)
-        }
-
+        let urlRequest = Self.buildURLRequest(from: request)
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw RelayClientConnectorError.malformedResponse("Expected HTTPURLResponse from URLSession.")
         }
-        var normalizedHeaders: [String: String] = [:]
-        for (key, value) in httpResponse.allHeaderFields {
-            if let keyString = key as? String, let valueString = value as? String {
-                normalizedHeaders[keyString.lowercased()] = valueString
-            }
-        }
         return RelayHTTPResponse(
             statusCode: httpResponse.statusCode,
-            headers: normalizedHeaders,
+            headers: Self.normalizeHeaders(httpResponse),
             body: data
         )
     }
@@ -546,294 +584,349 @@ public final class URLSessionRelayTransport: RelayTransport, @unchecked Sendable
     ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
         guard let components = URLComponents(url: request.url, resolvingAgainstBaseURL: false),
               let scheme = components.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
               let host = components.host,
               !host.isEmpty
         else {
             throw RelayClientConnectorError.invalidConfiguration("Invalid SSE stream URL.")
         }
 
-        let isSecure = scheme == "https"
-        let defaultPort = isSecure ? 443 : 80
-        let port = components.port ?? defaultPort
-        let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
-        let streamTask = session.streamTask(withHostName: host, port: port)
-        let taskId = streamTask.taskIdentifier
-        delegate?.register(taskIdentifier: taskId)
-
-        if isSecure {
-            streamTask.startSecureConnection()
-        }
-        streamTask.resume()
-
-        let rawRequest = Self.formatHTTP11PostRequest(
-            host: host,
-            port: port,
-            defaultPort: defaultPort,
-            path: path,
-            headers: request.headers,
-            body: request.body
+        let urlRequest = Self.buildURLRequest(from: request)
+        let (asyncBytes, response) = try await openBytesWithConnectTimeout(
+            urlRequest,
+            timeout: request.timeout
         )
 
-        let head: HTTPResponseHead
-        do {
-            head = try await withTaskCancellationHandler {
-                try await Self.writeAll(rawRequest, to: streamTask, timeout: request.timeout)
-                var headParser = HTTPResponseHeadParser()
-                while true {
-                    let (chunk, atEOF) = try await Self.readChunk(from: streamTask, timeout: request.timeout)
-                    if let chunk, !chunk.isEmpty {
-                        if let parsed = try headParser.append(chunk) {
-                            return parsed
-                        }
-                    }
-                    if atEOF {
-                        throw RelayClientConnectorError.streamDisconnected("EOF before SSE response headers completed.")
-                    }
-                }
-            } onCancel: {
-                streamTask.closeWrite()
-                streamTask.closeRead()
-                streamTask.cancel()
-            }
-        } catch {
-            Self.teardown(streamTask: streamTask, delegate: delegate, taskIdentifier: taskId)
-            throw error
+        guard let httpResponse = response as? HTTPURLResponse else {
+            asyncBytes.task.cancel()
+            throw RelayClientConnectorError.malformedResponse("Expected HTTPURLResponse for SSE stream.")
         }
 
-        guard head.statusCode == 200 else {
-            let errorBody = await Self.readErrorBody(
-                head: head,
-                from: streamTask,
+        let normalizedHeaders = Self.normalizeHeaders(httpResponse)
+        guard httpResponse.statusCode == 200 else {
+            let errorBody = await Self.readBoundedErrorBody(
+                from: asyncBytes,
+                maxBytes: Self.maxErrorBodyBytes,
                 timeout: min(request.timeout, 2.0)
             )
-            Self.teardown(streamTask: streamTask, delegate: delegate, taskIdentifier: taskId)
+            asyncBytes.task.cancel()
             throw RelayClientConnector.mapHTTPStatusError(
-                statusCode: head.statusCode,
-                headers: head.headers,
+                statusCode: httpResponse.statusCode,
+                headers: normalizedHeaders,
                 body: errorBody
             )
         }
 
-        if let contentType = head.headers["content-type"],
+        if let contentType = normalizedHeaders["content-type"],
            !contentType.lowercased().hasPrefix("text/event-stream")
         {
-            Self.teardown(streamTask: streamTask, delegate: delegate, taskIdentifier: taskId)
+            asyncBytes.task.cancel()
             throw RelayClientConnectorError.malformedResponse("Expected text/event-stream, got \(contentType).")
         }
 
-        let isChunked = head.headers["transfer-encoding"]?.lowercased().contains("chunked") == true
-        let expectedContentLength = head.headers["content-length"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-        let delegateRef = self.delegate
+        let effectiveIdleTimeout = max(0.1, idleTimeout)
+        let bytesBox = UncheckedBytesStreamBox(bytes: asyncBytes)
 
         return AsyncThrowingStream { continuation in
+            let watchdog = StreamIdleWatchdog()
             let readerTask = Task {
                 defer {
-                    Self.teardown(streamTask: streamTask, delegate: delegateRef, taskIdentifier: taskId)
+                    watchdog.invalidate()
+                    bytesBox.bytes.task.cancel()
                 }
-                var chunkDecoder = HTTPChunkedBodyDecoder()
-                var rawBytesRead = 0
-                do {
-                    if !head.initialBody.isEmpty {
-                        if isChunked {
-                            let decoded = try chunkDecoder.decode(head.initialBody)
-                            if !decoded.isEmpty {
-                                continuation.yield(decoded)
-                            }
-                            if chunkDecoder.isFinished {
-                                continuation.finish()
-                                return
-                            }
-                        } else {
-                            rawBytesRead += head.initialBody.count
-                            continuation.yield(head.initialBody)
-                            if let expectedContentLength, rawBytesRead >= expectedContentLength {
-                                continuation.finish()
-                                return
-                            }
-                        }
-                    }
+                let abortOnIdle: @Sendable () -> Void = {
+                    bytesBox.bytes.task.cancel()
+                }
+                watchdog.arm(timeout: effectiveIdleTimeout, onTimeout: abortOnIdle)
 
-                    while !Task.isCancelled {
-                        let (chunk, atEOF) = try await Self.readChunk(from: streamTask, timeout: idleTimeout)
-                        if let chunk, !chunk.isEmpty {
-                            if isChunked {
-                                let decoded = try chunkDecoder.decode(chunk)
-                                if !decoded.isEmpty {
-                                    continuation.yield(decoded)
-                                }
-                                if chunkDecoder.isFinished {
-                                    continuation.finish()
-                                    return
-                                }
-                            } else {
-                                rawBytesRead += chunk.count
-                                continuation.yield(chunk)
-                                if let expectedContentLength, rawBytesRead >= expectedContentLength {
-                                    continuation.finish()
-                                    return
-                                }
-                            }
-                        }
-                        if atEOF {
-                            if isChunked && !chunkDecoder.isFinished {
-                                throw RelayClientConnectorError.streamDisconnected("Chunked SSE stream closed before terminal chunk.")
-                            }
-                            if let expectedContentLength, rawBytesRead < expectedContentLength {
-                                throw RelayClientConnectorError.streamDisconnected("SSE stream closed before Content-Length completed.")
-                            }
-                            if let completionError = delegateRef?.completionError(for: taskId) {
-                                throw RelayClientConnectorError.streamDisconnected(completionError.localizedDescription)
-                            }
+                var buffer: [UInt8] = []
+                buffer.reserveCapacity(1024)
+                do {
+                    for try await byte in bytesBox.bytes {
+                        if Task.isCancelled {
                             continuation.finish()
                             return
                         }
+                        buffer.append(byte)
+                        if byte == 0x0A || buffer.count >= Self.sseFlushChunkBytes {
+                            watchdog.arm(timeout: effectiveIdleTimeout, onTimeout: abortOnIdle)
+                            continuation.yield(Data(buffer))
+                            buffer.removeAll(keepingCapacity: true)
+                        }
                     }
-                    continuation.finish()
+                    if !buffer.isEmpty {
+                        continuation.yield(Data(buffer))
+                        buffer.removeAll(keepingCapacity: false)
+                    }
+                    if watchdog.didTimeOut {
+                        continuation.finish(
+                            throwing: RelayClientConnectorError.streamDisconnected(
+                                "SSE stream idle timeout exceeded (\(effectiveIdleTimeout)s)."
+                            )
+                        )
+                    } else {
+                        continuation.finish()
+                    }
                 } catch {
-                    if Task.isCancelled {
+                    if watchdog.didTimeOut {
+                        continuation.finish(
+                            throwing: RelayClientConnectorError.streamDisconnected(
+                                "SSE stream idle timeout exceeded (\(effectiveIdleTimeout)s)."
+                            )
+                        )
+                    } else if Task.isCancelled || error is CancellationError {
                         continuation.finish()
                     } else if let connectorError = error as? RelayClientConnectorError {
                         continuation.finish(throwing: connectorError)
                     } else {
-                        continuation.finish(throwing: RelayClientConnectorError.streamDisconnected(error.localizedDescription))
+                        continuation.finish(
+                            throwing: RelayClientConnectorError.streamDisconnected(error.localizedDescription)
+                        )
                     }
                 }
             }
 
             continuation.onTermination = { _ in
+                watchdog.invalidate()
                 readerTask.cancel()
-                streamTask.closeWrite()
-                streamTask.closeRead()
-                streamTask.cancel()
+                bytesBox.bytes.task.cancel()
             }
         }
     }
 
-    internal static func formatHTTP11PostRequest(
-        host: String,
-        port: Int,
-        defaultPort: Int,
-        path: String,
-        headers: [String: String],
-        body: Data
-    ) -> Data {
-        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        let hostHeader = port == defaultPort ? formattedHost : "\(formattedHost):\(port)"
-        var head = "POST \(path) HTTP/1.1\r\n"
-        head.append("Host: \(hostHeader)\r\n")
-        for key in headers.keys.sorted() {
-            let lower = key.lowercased()
-            if lower == "host" || lower == "content-length" || lower == "connection" {
-                continue
-            }
-            if let value = headers[key] {
-                head.append("\(key): \(value)\r\n")
-            }
-        }
-        head.append("Content-Length: \(body.count)\r\n")
-        head.append("Connection: close\r\n\r\n")
-
-        var bytes = Data(head.utf8)
-        bytes.append(body)
-        return bytes
-    }
-
-    private static func writeAll(
-        _ data: Data,
-        to streamTask: URLSessionStreamTask,
+    private func openBytesWithConnectTimeout(
+        _ urlRequest: URLRequest,
         timeout: TimeInterval
-    ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
-            streamTask.write(data, timeout: timeout) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
+    ) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        let clampedTimeout = max(0.1, timeout)
+        let delayNs = UInt64(clampedTimeout * 1_000_000_000.0)
+        let sessionRef = self.session
+        let boxed = try await withThrowingTaskGroup(of: UncheckedBytesResponseBox.self) { group in
+            group.addTask {
+                let (bytes, response) = try await sessionRef.bytes(for: urlRequest)
+                return UncheckedBytesResponseBox(bytes: bytes, response: response)
             }
+            group.addTask {
+                try await Task.sleep(nanoseconds: delayNs)
+                throw RelayClientConnectorError.streamDisconnected(
+                    "SSE connect timeout exceeded (\(clampedTimeout)s)."
+                )
+            }
+            guard let result = try await group.next() else {
+                throw RelayClientConnectorError.streamDisconnected("SSE stream terminated before response.")
+            }
+            group.cancelAll()
+            return result
         }
+        return (boxed.bytes, boxed.response)
     }
 
-    private static func readChunk(
-        from streamTask: URLSessionStreamTask,
-        maxLength: Int = 65_536,
+    private static func buildURLRequest(from request: RelayHTTPRequest) -> URLRequest {
+        var urlRequest = URLRequest(
+            url: request.url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: request.timeout
+        )
+        urlRequest.httpMethod = "POST"
+        urlRequest.httpBody = request.body
+        for (name, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: name)
+        }
+        return urlRequest
+    }
+
+    private static func normalizeHeaders(_ httpResponse: HTTPURLResponse) -> [String: String] {
+        var normalizedHeaders: [String: String] = [:]
+        for (key, value) in httpResponse.allHeaderFields {
+            if let keyString = key as? String, let valueString = value as? String {
+                normalizedHeaders[keyString.lowercased()] = valueString
+            }
+        }
+        return normalizedHeaders
+    }
+
+    private static func readBoundedErrorBody(
+        from asyncBytes: URLSession.AsyncBytes,
+        maxBytes: Int,
         timeout: TimeInterval
-    ) async throws -> (data: Data?, atEOF: Bool) {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data?, Bool), Swift.Error>) in
-            streamTask.readData(ofMinLength: 1, maxLength: maxLength, timeout: timeout) { data, atEOF, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: (data, atEOF))
-                }
-            }
-        }
-    }
-
-    private static func readErrorBody(
-        head: HTTPResponseHead,
-        from streamTask: URLSessionStreamTask,
-        timeout: TimeInterval,
-        maxBytes: Int = 4096
     ) async -> Data {
-        let isChunked = head.headers["transfer-encoding"]?.lowercased().contains("chunked") == true
-        if isChunked {
-            var decoder = HTTPChunkedBodyDecoder()
-            var decoded = (try? decoder.decode(head.initialBody)) ?? Data()
-            while !decoder.isFinished && decoded.count < maxBytes && !Task.isCancelled {
-                guard let (chunk, atEOF) = try? await readChunk(
-                    from: streamTask,
-                    maxLength: maxBytes - decoded.count,
-                    timeout: timeout
-                ) else {
-                    break
+        let delayNs = UInt64(max(0.1, timeout) * 1_000_000_000.0)
+        let bytesBox = UncheckedBytesStreamBox(bytes: asyncBytes)
+        return await withTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                var bytes: [UInt8] = []
+                bytes.reserveCapacity(min(maxBytes, 1024))
+                do {
+                    for try await byte in bytesBox.bytes {
+                        bytes.append(byte)
+                        if bytes.count >= maxBytes {
+                            break
+                        }
+                    }
+                } catch {
+                    // Return whatever partial error payload was collected.
                 }
-                if let chunk, !chunk.isEmpty {
-                    guard let next = try? decoder.decode(chunk) else { break }
-                    decoded.append(next)
-                }
-                if atEOF { break }
+                return Data(bytes)
             }
-            return Data(decoded.prefix(maxBytes))
-        }
-
-        if let contentLength = head.headers["content-length"].flatMap({
-            Int($0.trimmingCharacters(in: .whitespaces))
-        }), contentLength > 0 {
-            let target = min(contentLength, maxBytes)
-            var body = Data(head.initialBody.prefix(target))
-            while body.count < target && !Task.isCancelled {
-                guard let (chunk, atEOF) = try? await readChunk(
-                    from: streamTask,
-                    maxLength: target - body.count,
-                    timeout: timeout
-                ) else {
-                    break
-                }
-                if let chunk, !chunk.isEmpty {
-                    body.append(chunk.prefix(target - body.count))
-                }
-                if atEOF { break }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: delayNs)
+                bytesBox.bytes.task.cancel()
+                return nil
             }
-            return body
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? Data()
         }
+    }
+}
 
-        return Data(head.initialBody.prefix(maxBytes))
+/// An unacknowledged server-code exchange can only be recovered with its original private keys.
+struct PendingServerPair: Sendable {
+    struct Key: Hashable, Sendable {
+        let url: URL
+        let code: String
     }
 
-    private static func teardown(
-        streamTask: URLSessionStreamTask,
-        delegate: RelayStreamSessionDelegate?,
-        taskIdentifier: Int
-    ) {
-        streamTask.closeWrite()
-        streamTask.closeRead()
-        streamTask.cancel()
-        delegate?.unregister(taskIdentifier: taskIdentifier)
+    let key: Key
+    let exchangeKey: P256.KeyAgreement.PrivateKey
+    let identityKey: P256.Signing.PrivateKey
+    let id = UUID()
+}
+
+struct ServerPairAttempts: Sendable {
+    private var entries: [PendingServerPair.Key: PendingServerPair] = [:]
+    private var recency: [PendingServerPair.Key] = []
+    // A late reply must not replace the active connector selected by a newer request.
+    private(set) var latestID: UUID?
+
+    mutating func prepare(
+        url: URL, code: String,
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil
+    ) throws -> PendingServerPair {
+        let normalized = try ServerURLAndCodeParser.normalizeServerURL(url.absoluteString)
+        var parts = URLComponents(url: normalized, resolvingAgainstBaseURL: false)
+        parts?.host = normalized.host?.lowercased()
+        parts?.scheme = normalized.scheme?.lowercased()
+        if (parts?.scheme == "https" && parts?.port == 443) || (parts?.scheme == "http" && parts?.port == 80) {
+            parts?.port = nil
+        }
+        let endpoint = parts?.url ?? normalized
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = PendingServerPair.Key(url: endpoint, code: trimmed)
+        let attempt = entries[key] ?? PendingServerPair(
+            key: key, exchangeKey: exchangeKey ?? .init(), identityKey: identityKey ?? .init()
+        )
+        entries[key] = attempt
+        recency.removeAll { $0 == key }
+        recency.append(key)
+        if recency.count > 32 {
+            entries.removeValue(forKey: recency.removeFirst())
+        }
+        latestID = attempt.id
+        return attempt
+    }
+
+    @discardableResult
+    mutating func finish(_ attempt: PendingServerPair) -> Bool {
+        guard entries[attempt.key]?.id == attempt.id else { return false }
+        entries.removeValue(forKey: attempt.key)
+        recency.removeAll { $0 == attempt.key }
+        if latestID == attempt.id { latestID = nil }
+        return true
+    }
+}
+
+/// Retains retry keys across pairing screens until the local session has been saved.
+public actor PendingServerPairs {
+    public static let shared = PendingServerPairs()
+    private var attempts = ServerPairAttempts()
+
+    public init() {}
+
+    func prepare(
+        url: URL, code: String,
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil
+    ) throws -> PendingServerPair {
+        try attempts.prepare(url: url, code: code, exchangeKey: exchangeKey, identityKey: identityKey)
+    }
+
+    func finish<T: Sendable>(
+        _ attempt: PendingServerPair, requireLatest: Bool = false,
+        saving: @Sendable () throws -> T
+    ) throws -> T {
+        guard !requireLatest || attempts.latestID == attempt.id else { throw RelayClientConnectorError.cancelled }
+        var completed = attempts
+        guard completed.finish(attempt) else { throw RelayClientConnectorError.cancelled }
+        let result = try saving()
+        attempts = completed
+        return result
     }
 }
 
 // MARK: - RelayClientConnector
+
+/// JSON response returned by `POST /v1/remote/pair` for 1-step Cloud Server URL + Pairing Code pairing.
+public struct ServerCodePairResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let deviceId: String
+    public let hostKey: String
+    public let signingKey: String
+    public let code: String
+    public let access: String
+    public let environmentId: String?
+    public let hostLabel: String?
+
+    public init(
+        ok: Bool,
+        deviceId: String,
+        hostKey: String,
+        signingKey: String,
+        code: String,
+        access: String,
+        environmentId: String? = nil,
+        hostLabel: String? = nil
+    ) {
+        self.ok = ok
+        self.deviceId = deviceId
+        self.hostKey = hostKey
+        self.signingKey = signingKey
+        self.code = code
+        self.access = access
+        self.environmentId = environmentId
+        self.hostLabel = hostLabel
+    }
+}
+
+/// Completed 1-step pairing result containing the derived E2EE `RemoteSession` and host metadata.
+public struct ServerCodePairResult: Sendable {
+    public let session: RemoteSession
+    public let serverURL: URL
+    public let deviceId: String
+    public let access: String
+    public let environmentId: String?
+    public let hostLabel: String?
+    public let invite: RemoteInvite
+
+    public init(
+        session: RemoteSession,
+        serverURL: URL,
+        deviceId: String,
+        access: String,
+        environmentId: String?,
+        hostLabel: String?,
+        invite: RemoteInvite
+    ) {
+        self.session = session
+        self.serverURL = serverURL
+        self.deviceId = deviceId
+        self.access = access
+        self.environmentId = environmentId
+        self.hostLabel = hostLabel
+        self.invite = invite
+    }
+}
 
 /// Authenticated E2EE client connector for CoByte Relay (`/v1/remote/exchange` and `/v1/remote/events`).
 public actor RelayClientConnector {
@@ -845,6 +938,30 @@ public actor RelayClientConnector {
     private struct PairAckResponse: Decodable {
         let ok: Bool
     }
+
+    private var latestPairRequest: UUID?
+
+    private struct ClientProof: Encodable {
+        let timestamp: UInt64
+        let nonce: String
+        let signature: String
+    }
+
+    private struct ServerCodePairRequestBody: Encodable {
+        let pairingCode: String
+        let clientPublicKey: String
+        let clientSigningKey: String
+        let clientProof: ClientProof
+        let clientLabel: String?
+    }
+
+    private struct PairErrorEnvelope: Decodable {
+        let error: String?
+    }
+
+    private static let ed25519SPKIPrefix = Data([
+        0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ])
 
     private struct WireOperationPayload: Encodable {
         let op: String
@@ -905,6 +1022,7 @@ public actor RelayClientConnector {
     private var session: RemoteSession?
     private var pairingConfirmed: Bool
     private var pendingSAS: String?
+    private var lanController: LanDirectController?
     private var outbox: [String: OutboxEntry] = [:]
     private var outboxOrder: [String] = []
     private var lastSequenceByThread: [String: UInt64] = [:]
@@ -913,6 +1031,7 @@ public actor RelayClientConnector {
         configuration: RelayClientConfiguration,
         session: RemoteSession? = nil,
         transport: (any RelayTransport)? = nil,
+        lanController: LanDirectController? = nil,
         nowMs: @escaping @Sendable () -> UInt64 = {
             UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         },
@@ -929,13 +1048,22 @@ public actor RelayClientConnector {
         self.session = session
         self.pairingConfirmed = session != nil
         self.transport = transport ?? URLSessionRelayTransport()
+        self.lanController = lanController
         self.nowMs = nowMs
         self.nonceProvider = nonceProvider
         self.sleep = sleep
         self.jitterProvider = jitterProvider
     }
 
-    // MARK: - Session & Cursor State
+    // MARK: - Session, LAN Direct & Cursor State
+
+    public func setLanDirectController(_ controller: LanDirectController?) {
+        self.lanController = controller
+    }
+
+    public func currentLanDirectController() -> LanDirectController? {
+        lanController
+    }
 
     public func currentSession() -> RemoteSession? {
         session
@@ -1070,6 +1198,213 @@ public actor RelayClientConnector {
         self.pendingSAS = nil
     }
 
+    /// Performs 1-step authenticated pairing via `POST /v1/remote/pair` using a Cloud Server URL
+    /// and a one-time pairing code from `Settings -> Sharing & access`, deriving directional E2EE
+    /// session keys identically to `cobyte.pair.v1` with zero manual SAS confirmation.
+    /// Retry keys remain available across connectors until the supplied save callback succeeds.
+    public func pairWithServerCode(
+        pairingCode: String,
+        clientLabel: String? = nil,
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil,
+        pendingPairs: PendingServerPairs = .shared,
+        save: (@Sendable (ServerCodePairResult) throws -> Void)? = nil
+    ) async throws -> ServerCodePairResult {
+        try Self.validatePairingURL(configuration.baseURL)
+        let attempt = try await pendingPairs.prepare(
+            url: configuration.baseURL, code: pairingCode, exchangeKey: exchangeKey, identityKey: identityKey
+        )
+        let result = try await exchangeServerCode(attempt, clientLabel: clientLabel)
+        if let save {
+            try await pendingPairs.finish(attempt) { try save(result) }
+        }
+        return result
+    }
+
+    /// Performs the network handshake while the caller retains ownership of the pending save.
+    func exchangeServerCode(_ attempt: PendingServerPair, clientLabel: String?) async throws -> ServerCodePairResult {
+        try Self.validatePairingURL(configuration.baseURL)
+        let requestID = UUID()
+        latestPairRequest = requestID
+        let trimmedCode = attempt.key.code
+        guard !trimmedCode.isEmpty else {
+            throw RelayClientConnectorError.pairingRejected("Pairing code is required.")
+        }
+        let trimmedLabel = clientLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+
+        let exchangeKey = attempt.exchangeKey
+        let identityKey = attempt.identityKey
+        let clientPublicKey = KeyDerivation.spkiBase64URL(for: exchangeKey.publicKey)
+        let clientSigningKey = KeyDerivation.spkiBase64URL(for: identityKey.publicKey)
+
+        let timestamp = nowMs()
+        let nonce = UUID().uuidString
+        let message = ["cobyte.bootstrap.pair.v1", clientPublicKey, clientSigningKey, String(timestamp), nonce].joined(separator: "\n")
+        let signature = try identityKey.signature(for: Data(message.utf8)).rawRepresentation.base64URLEncodedString()
+        let payload = ServerCodePairRequestBody(
+            pairingCode: trimmedCode,
+            clientPublicKey: clientPublicKey,
+            clientSigningKey: clientSigningKey,
+            clientProof: ClientProof(timestamp: timestamp, nonce: nonce, signature: signature),
+            clientLabel: normalizedLabel
+        )
+        let body = try JSONEncoder().encode(payload)
+        let request = RelayHTTPRequest(
+            url: configuration.pairURL,
+            headers: [
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+            ],
+            body: body,
+            timeout: configuration.requestTimeout
+        )
+        let response = try await transport.send(request)
+        guard (200...299).contains(response.statusCode) else {
+            if let envelope = try? JSONDecoder().decode(PairErrorEnvelope.self, from: response.body),
+               let message = envelope.error?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !message.isEmpty
+            {
+                if response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 {
+                    throw RelayClientConnectorError.pairingRejected(message)
+                }
+            }
+            if response.statusCode == 401 {
+                throw RelayClientConnectorError.pairingRejected("Invalid or expired pairing code.")
+            }
+            throw Self.mapHTTPStatusError(
+                statusCode: response.statusCode,
+                headers: response.headers,
+                body: response.body
+            )
+        }
+
+        let reply: ServerCodePairResponse
+        do {
+            reply = try JSONDecoder().decode(ServerCodePairResponse.self, from: response.body)
+        } catch {
+            throw RelayClientConnectorError.pairingRejected(
+                "Host did not return a valid /v1/remote/pair response."
+            )
+        }
+        guard reply.ok else {
+            throw RelayClientConnectorError.pairingRejected("Host returned ok=false for /v1/remote/pair.")
+        }
+        guard Self.isValidUUIDv4(reply.deviceId) else {
+            throw RelayClientConnectorError.pairingRejected("Host returned an invalid deviceId.")
+        }
+        let inviteCode = reply.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inviteCode.isEmpty else {
+            throw RelayClientConnectorError.pairingRejected("Host response is missing pairing salt code.")
+        }
+
+        // Validate host ECDH P-256 key and host signing key (Ed25519 SPKI or P-256 SPKI).
+        _ = try KeyDerivation.keyAgreementPublicKey(spkiBase64URL: reply.hostKey)
+        try Self.validateHostSigningKey(reply.signingKey)
+
+        let invite = RemoteInvite(
+            code: inviteCode,
+            hostKey: reply.hostKey,
+            signingKey: reply.signingKey,
+            expiresAt: nowMs() &+ 60_000
+        )
+        let derived = try KeyDerivation.derivePairKeys(
+            invite: invite,
+            clientKey: clientPublicKey,
+            deviceKey: clientSigningKey,
+            deviceId: reply.deviceId,
+            localPrivateKey: exchangeKey,
+            remotePublicKeySPKI: reply.hostKey
+        )
+        let newSession = RemoteSession(
+            deviceId: reply.deviceId,
+            signingKey: reply.signingKey,
+            writeKey: derived.requestKey,
+            readKey: derived.replyKey,
+            identity: identityKey
+        )
+
+        guard latestPairRequest == requestID else { throw RelayClientConnectorError.cancelled }
+        self.session = newSession
+        self.pairingConfirmed = true
+        self.pendingSAS = nil
+
+        return ServerCodePairResult(
+            session: newSession,
+            serverURL: configuration.baseURL,
+            deviceId: reply.deviceId,
+            access: reply.access,
+            environmentId: reply.environmentId,
+            hostLabel: reply.hostLabel,
+            invite: invite
+        )
+    }
+
+    /// Creates a paired connector and retains the retry keys until the supplied save callback succeeds.
+    public static func pairWithServerCode(
+        serverURL: URL,
+        pairingCode: String,
+        clientLabel: String? = nil,
+        transport: (any RelayTransport)? = nil,
+        lanController: LanDirectController? = nil,
+        exchangeKey: P256.KeyAgreement.PrivateKey? = nil,
+        identityKey: P256.Signing.PrivateKey? = nil,
+        pendingPairs: PendingServerPairs = .shared,
+        makeConnector: (@Sendable (RelayClientConfiguration) throws -> RelayClientConnector)? = nil,
+        save: (@Sendable (ServerCodePairResult) throws -> Void)? = nil
+    ) async throws -> (connector: RelayClientConnector, result: ServerCodePairResult) {
+        try validatePairingURL(serverURL)
+        let attempt = try await pendingPairs.prepare(
+            url: serverURL, code: pairingCode, exchangeKey: exchangeKey, identityKey: identityKey
+        )
+        let config = RelayClientConfiguration(
+            baseURL: attempt.key.url,
+            routeToken: "",
+            allowVerifiedPrivateLanHTTP: false
+        )
+        let connector = try makeConnector?(config) ?? RelayClientConnector(
+            configuration: config,
+            transport: transport,
+            lanController: lanController
+        )
+        let result = try await connector.exchangeServerCode(attempt, clientLabel: clientLabel)
+        if let save {
+            try await pendingPairs.finish(attempt) { try save(result) }
+        }
+        return (connector, result)
+    }
+
+    private static func validatePairingURL(_ serverURL: URL) throws {
+        let scheme = serverURL.scheme?.lowercased()
+        let host = serverURL.host ?? ""
+        guard scheme == "https"
+            || (scheme == "http" && ServerURLAndCodeParser.isStrictLoopbackHost(host))
+        else {
+            throw RelayClientConnectorError.invalidConfiguration(
+                "Pairing requires https:// (http:// is only allowed for local loopback localhost, 127.0.0.1, or [::1])."
+            )
+        }
+    }
+
+    private static func validateHostSigningKey(_ spkiBase64URL: String) throws {
+        guard let der = Data(base64URLEncoded: spkiBase64URL) else {
+            throw RelayClientConnectorError.pairingRejected("Host signingKey is not valid base64url.")
+        }
+        if der.count == ed25519SPKIPrefix.count + 32, der.starts(with: ed25519SPKIPrefix) {
+            do {
+                _ = try Curve25519.Signing.PublicKey(rawRepresentation: der.suffix(32))
+                return
+            } catch {
+                throw RelayClientConnectorError.pairingRejected("Host Ed25519 signingKey is invalid.")
+            }
+        }
+        do {
+            _ = try P256.Signing.PublicKey(derRepresentation: der)
+        } catch {
+            throw RelayClientConnectorError.pairingRejected("Host signingKey is not a valid Ed25519 or P-256 SPKI key.")
+        }
+    }
+
     // MARK: - Authenticated Requests & Outbox Deduplication
 
     /// Sends a heartbeat (`hb`) request and returns the host's latest event sequence.
@@ -1162,6 +1497,11 @@ public actor RelayClientConnector {
         projectId: String? = nil,
         title: String? = nil,
         runtimeMode: String? = nil,
+        branch: String? = nil,
+        worktreeMode: String? = nil,
+        providerInstanceId: String? = nil,
+        model: String? = nil,
+        reasoningEffort: String? = nil,
         commandId: String = Foundation.UUID().uuidString.lowercased(),
         transport mode: RelayTransportMode? = nil
     ) async throws -> RelayCreateThreadReply {
@@ -1176,6 +1516,25 @@ public actor RelayClientConnector {
         }
         if let runtimeMode = runtimeMode?.trimmingCharacters(in: .whitespacesAndNewlines), !runtimeMode.isEmpty {
             params["runtimeMode"] = .string(runtimeMode)
+        }
+        if let branch = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
+            params["branch"] = .string(branch)
+        }
+        if let worktreeMode = worktreeMode?.trimmingCharacters(in: .whitespacesAndNewlines), !worktreeMode.isEmpty {
+            params["worktreeMode"] = .string(worktreeMode)
+        }
+        if let providerInstanceId = providerInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !providerInstanceId.isEmpty
+        {
+            params["providerInstanceId"] = .string(providerInstanceId)
+        }
+        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            params["model"] = .string(model)
+        }
+        if let reasoningEffort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !reasoningEffort.isEmpty
+        {
+            params["reasoningEffort"] = .string(reasoningEffort)
         }
         let data = try await sendCommand(
             op: "thread.create",
@@ -1296,16 +1655,25 @@ public actor RelayClientConnector {
     public func sendMessage(
         threadId: String,
         text: String,
+        attachmentIds: [String]? = nil,
+        steer: Bool? = nil,
         commandId: String = Foundation.UUID().uuidString.lowercased(),
         transport mode: RelayTransportMode? = nil
     ) async throws -> Data {
-        try await sendCommand(
+        var params: [String: RelayJSONValue] = [
+            "threadId": .string(threadId),
+            "text": .string(text),
+            "source": .string("mobile"),
+        ]
+        if let attachmentIds, !attachmentIds.isEmpty {
+            params["attachmentIds"] = .array(attachmentIds.map { .string($0) })
+        }
+        if let steer {
+            params["steer"] = .bool(steer)
+        }
+        return try await sendCommand(
             op: "message.send",
-            params: [
-                "threadId": .string(threadId),
-                "text": .string(text),
-                "source": .string("mobile"),
-            ],
+            params: params,
             commandId: commandId,
             transport: mode
         )
@@ -1503,6 +1871,7 @@ public actor RelayClientConnector {
         threadId: String,
         afterSequence: UInt64? = nil,
         watch: Bool = false,
+        deltaMode: String? = nil,
         transport mode: RelayTransportMode? = nil,
         reconnectOnCleanEOF: Bool = false
     ) throws -> AsyncThrowingStream<RelayStreamEvent, Swift.Error> {
@@ -1535,13 +1904,16 @@ public actor RelayClientConnector {
                         continuation.finish()
                         return
                     }
+                    var openingLanRouteId: UInt64?
                     do {
                         let opening = try await self.buildStreamOpeningRequest(
                             threadId: trimmedThreadId,
                             afterSequence: cursor,
                             watch: watch,
+                            deltaMode: deltaMode,
                             transportMode: resolvedMode
                         )
+                        openingLanRouteId = opening.lanRouteId
                         let rawChunks = try await transportRef.openEventStream(
                             opening.httpRequest,
                             idleTimeout: idleTimeout
@@ -1594,6 +1966,13 @@ public actor RelayClientConnector {
                         if Task.isCancelled || error is CancellationError {
                             continuation.finish()
                             return
+                        }
+                        if let routeId = openingLanRouteId {
+                            await self.fallbackLanRouteToRelay(
+                                reason: "lan_stream_failed",
+                                routeId: routeId
+                            )
+                            continue
                         }
                         // Non-retryable 401 PoP security errors (nonce_expired, invalid_signature,
                         // pop_nonce_expired) fail immediately; transient 401s backoff and reconnect.
@@ -1737,6 +2116,11 @@ public actor RelayClientConnector {
         let session: RemoteSession
         let wireRequest: RemoteRequest
         let httpRequest: RelayHTTPRequest
+        let lanRouteId: UInt64?
+    }
+
+    private func fallbackLanRouteToRelay(reason: String, routeId: UInt64) async {
+        _ = await lanController?.fallbackPublishedRouteToRelay(reason: reason, routeId: routeId)
     }
 
     private final class LockedEventBuffer: @unchecked Sendable {
@@ -1768,8 +2152,9 @@ public actor RelayClientConnector {
         threadId: String,
         afterSequence: UInt64,
         watch: Bool = false,
+        deltaMode: String? = nil,
         transportMode: RelayTransportMode
-    ) throws -> StreamOpeningContext {
+    ) async throws -> StreamOpeningContext {
         guard let activeSession = session else {
             throw RelayClientConnectorError.notPaired
         }
@@ -1781,6 +2166,9 @@ public actor RelayClientConnector {
         ]
         if watch {
             streamParams["watch"] = .bool(true)
+        }
+        if let deltaMode = deltaMode?.trimmingCharacters(in: .whitespacesAndNewlines), !deltaMode.isEmpty {
+            streamParams["deltaMode"] = .string(deltaMode)
         }
         let payload = try encoder.encode(
             WireOperationPayload(
@@ -1795,19 +2183,35 @@ public actor RelayClientConnector {
             nonce: nonceProvider()
         )
         let (body, contentType) = try Self.encodeWireRequest(wireRequest, mode: transportMode)
+        let targetURL: URL
+        let lanRouteId: UInt64?
+        if let lanController, let lanEndpoint = await lanController.activeLanEndpointWithRouteId() {
+            lanRouteId = lanEndpoint.routeId
+            targetURL = lanEndpoint.url
+                .appendingPathComponent("v1")
+                .appendingPathComponent("remote")
+                .appendingPathComponent("events")
+        } else {
+            lanRouteId = nil
+            targetURL = configuration.eventsURL
+        }
+        let connectTimeout = lanRouteId != nil
+            ? min(configuration.streamConnectTimeout, LanDirectController.defaultProbeTimeout)
+            : configuration.streamConnectTimeout
         let httpRequest = RelayHTTPRequest(
-            url: configuration.eventsURL,
+            url: targetURL,
             headers: configuration.authorizationHeaders(
                 contentType: contentType,
                 accept: "text/event-stream"
             ),
             body: body,
-            timeout: configuration.streamConnectTimeout
+            timeout: connectTimeout
         )
         return StreamOpeningContext(
             session: activeSession,
             wireRequest: wireRequest,
-            httpRequest: httpRequest
+            httpRequest: httpRequest,
+            lanRouteId: lanRouteId
         )
     }
 
@@ -1862,6 +2266,57 @@ public actor RelayClientConnector {
         guard let activeSession = session else {
             throw RelayClientConnectorError.notPaired
         }
+        let resolvedURL: URL
+        let lanRouteId: UInt64?
+        if let lanController, let lanEndpoint = await lanController.activeLanEndpointWithRouteId() {
+            lanRouteId = lanEndpoint.routeId
+            resolvedURL = lanEndpoint.url
+                .appendingPathComponent("v1")
+                .appendingPathComponent("remote")
+                .appendingPathComponent("exchange")
+        } else {
+            lanRouteId = nil
+            resolvedURL = configuration.exchangeURL
+        }
+
+        do {
+            return try await performSingleSealedExchange(
+                session: activeSession,
+                plaintext: plaintext,
+                transportMode: transportMode,
+                url: resolvedURL,
+                timeout: lanRouteId != nil
+                    ? min(configuration.requestTimeout, LanDirectController.defaultProbeTimeout)
+                    : configuration.requestTimeout,
+                timestampMs: timestampMs,
+                nonce: nonce
+            )
+        } catch {
+            if let routeId = lanRouteId, !(error is CancellationError), !Task.isCancelled {
+                await fallbackLanRouteToRelay(reason: "lan_exchange_failed", routeId: routeId)
+                return try await performSingleSealedExchange(
+                    session: activeSession,
+                    plaintext: plaintext,
+                    transportMode: transportMode,
+                    url: configuration.exchangeURL,
+                    timeout: configuration.requestTimeout,
+                    timestampMs: nil,
+                    nonce: nil
+                )
+            }
+            throw error
+        }
+    }
+
+    private func performSingleSealedExchange(
+        session activeSession: RemoteSession,
+        plaintext: Data,
+        transportMode: RelayTransportMode,
+        url: URL,
+        timeout: TimeInterval,
+        timestampMs: UInt64?,
+        nonce: Nonce?
+    ) async throws -> Data {
         let wireRequest = try Envelope.sealRequest(
             session: activeSession,
             plaintext: plaintext,
@@ -1870,10 +2325,10 @@ public actor RelayClientConnector {
         )
         let (encodedBody, contentType) = try Self.encodeWireRequest(wireRequest, mode: transportMode)
         let httpRequest = RelayHTTPRequest(
-            url: configuration.exchangeURL,
+            url: url,
             headers: configuration.authorizationHeaders(contentType: contentType),
             body: encodedBody,
-            timeout: configuration.requestTimeout
+            timeout: timeout
         )
         let response = try await transport.send(httpRequest)
         guard (200...299).contains(response.statusCode) else {

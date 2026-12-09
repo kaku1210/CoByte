@@ -1,75 +1,150 @@
-# CoByte iOS Native Shell (`mobile-shell/`)
+# CoByte Native iOS Cockpit (`ios/`)
 
-Thin Capacitor shell (`dev.cobyte.mobile`, URL scheme `cobyte://`) that bundles the static `apps/remote/dist` output and adds the native-only capabilities listed in section 5.3 of [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md). It sits outside `apps/*` and `pnpm-workspace.yaml`, with its own `package.json` and lockfile, so the root lockfile and desktop packaging never see it.
+Authoritative documentation for the **Native-First Hybrid iOS Cockpit** (`ios/`, Universal iPhone & iPad, `eat.didyou.cobyte`). CoByte pairs a 60fps native Swift/SwiftUI mobile cockpit (`CoByteCore` + `CoByteUI`) with a native ANSI/VT100 interactive PTY terminal and a pre-warmed, sandboxed `WKWebView` WebCore workbench (`CoBytePluginUI`), communicating end-to-end encrypted (E2EE) with a local or remote CoByte desktop host over LAN Direct or the zero-knowledge Relay.
 
-## Architecture
+> [!NOTE]
+> The earlier Capacitor wrapper under `mobile-shell/` (and its workflows `.github/workflows/mobile-ios-shell.yml` / `.github/workflows/release-mobile-ios.yml`) is **superseded** by the native SwiftPM + XcodeGen cockpit in `ios/`. `mobile-shell/` is retained solely as a legacy historical reference; all active iOS development, verification, and TestFlight releases target `ios/` and `.github/workflows/release-ios-native.yml`.
+
+---
+
+## Architecture Overview
 
 ```text
-apps/remote/dist ──sync-web-assets──▶ mobile-shell/www (+ asset-manifest.json, SHA-256 per file + rootDigest)
-                                          │ npx cap sync ios
-                                          ▼
-                       ios/App/App/public  ◀── verified at launch by AssetIntegrity (Info.plist pins rootDigest)
+apps/web (isolated ios-embed.html + vite.ios-embed.config.ts)
+    │  node scripts/build-ios-webcore.ts  (339.1 KiB / 99.23 kB gzip, 0 Office/PDF WASM)
+    ▼
+ios/Sources/CoBytePluginUI/Resources/WebCore/{ios-embed.html, manifest.json}
+    │
+    ▼
+SwiftPM Package (`ios/Package.swift`, iOS 17+ / macOS 14+)
+├── CoByteCore      ── HTTP/2 AppConnectionManager, NWPathMonitor, wired LanDirectController,
+│                      multi-host SessionKeychain vault, AES-256-GCM PersistentOutbox,
+│                      debounced LocalSnapshotCache, direct APNs + NSE decryptor
+├── CoBytePluginUI  ── Native ANSI/VT100 PTY terminal (2-row 44pt accessory bar),
+│                      pre-warmed WKWebView (`cobyte-embed://`, S/M/L persistent detents),
+│                      native QLPreviewController Quick Look, edge-swipe-back suppression
+└── CoByteUI        ── 4-layer single-handed SwiftUI cockpit + iPad NavigationSplitView
+    │
+    ▼
+XcodeGen Project (`ios/XcodeApp/project.yml`, TARGETED_DEVICE_FAMILY: "1,2")
+├── CoByte                    (`eat.didyou.cobyte`)                     — Universal iPhone/iPad app
+├── CoByteNotificationService (`eat.didyou.cobyte.NotificationService`) — E2EE APNs NSE decryptor
+├── CoByteWidgetExtension     (Live Activity + WidgetKit)               — Dynamic Island & Home/Lock widgets
+└── CoByteShareExtension      (iOS Share Sheet intake)                  — Encrypted outbox + media.upload
 ```
 
-- **Static bundle lock**: `capacitor.config.ts` never sets `server.url` and the shell has no live-update dependency. At build time `scripts/sync-web-assets.ts` writes `asset-manifest.json`; `configure-ios.rb` pins its `rootDigest` into `Info.plist` (`CoByteAssetRootDigest`). `CoByteViewController` re-hashes every bundled file before the web view loads and shows a blocking error on any mismatch. Core frontend code can only change by shipping a new build.
-- **Bridge layer** (`src/`): `nativePlugins.ts` declares the three Capacitor plugins; `surface.ts` maps `@cobyte/surface-bridge` events (`surface.widget`, `surface.liveStatus`, `surface.push`, `surface.notify`) onto native slots and offers `registerDevicePush`, `signWithDeviceKey` and `confirmWithBiometrics`; `lifecycle.ts` is the four-state machine (section 6.1) that enters `BACKGROUND_SLEEP` on `appStateChange` (no timers, no polling) and issues one `hb` on resume. `types.ts` mirrors the surface-bridge types because the shell is not a workspace member; the package itself is only read, never changed.
-- **Native plugins** (`ios-templates/App`): `CoByteSecureKey` (Secure Enclave P-256 PoP key, simulator Keychain fallback, `LocalAuthentication` gate), `CoByteNotifications` (APNs registration, `COBYTE_APPROVAL` category with Approve/Reject and a `UNTextInputNotificationAction` reply; replies persist to the App Group until the web layer consumes them), `CoByteSurface` (widget slots, one Live Activity template, share inbox).
-- **Extensions** (generic data slots only, no plugin business logic): `CoByteWidget` with three WidgetKit slots (`statusSummary`, `pendingApprovals`, `quickActions`) plus the ActivityKit progress capsule and Dynamic Island; `CoByteShare` receives text, URL and images into the App Group inbox and opens the app. Shared code is in `ios-templates/Shared`; the App Group is `group.dev.cobyte.mobile`.
-- **Zero telemetry**: no Firebase, Sentry, Clerk, Expo, React Native or live-update packages (enforced by `src/surface.test.ts`). The workflow sets `CAPACITOR_TELEMETRY=false`.
+### Module Breakdown
 
-The Xcode project is generated, not committed: `npx cap add ios` creates it and `scripts/configure-ios.rb` (xcodeproj gem, ships with CocoaPods) overlays the templates, adds the two extension targets, entitlements, URL scheme, Live Activity and Face ID keys, and the pinned digest.
+1. **`CoByteCore` (`ios/Sources/CoByteCore/`)**
+   - **Singleton `AppConnectionManager` & `NetworkPathMonitor`**: Replaces per-view raw HTTP/1.1 `URLSessionStreamTask` streams with a single actor-isolated HTTP/2 `URLSession.bytes(for:)` SSE pipeline + idle watchdog + `NWPathMonitor` interface observer, preventing duplicate SSE connections and 60-second silent hangs across Wi-Fi ↔ cellular switches.
+   - **Wired `LanDirectController`**: Exchanges bounded LAN candidates over the active E2EE channel, verifies pinned host Ed25519 identity / TLS fingerprints, routes `/v1/remote/exchange` and `/v1/remote/events` directly over LAN, and falls back to Relay within <=5s without losing in-flight outbox items or sequence cursors.
+   - **Multi-Host `SessionKeychain` Vault**: Stores multiple paired hosts inside the shared App Group Keychain (`$(AppIdentifierPrefix)eat.didyou.cobyte.shared`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) with automatic one-time migration from legacy single-host `session.current` records and off-main-thread hydration.
+   - **AES-256-GCM `PersistentOutbox`**: Persists queued mutations to disk encrypted with a Keychain-backed 256-bit key so commands replay idempotently by stable `requestId` across app kills and transport handoffs.
+   - **Debounced `LocalSnapshotCache`**: Atomic background persistence with coalesced writes and LRU eviction, eliminating synchronous main-thread JSON I/O.
+   - **Direct APNs & `ActionTokenStore`**: Decrypts E2EE push payloads inside `CoByteNotificationService` and supports broadened single-use `actionToken`s strictly scoped to `deviceAccess === "full"`.
 
-## Local checks (Windows or macOS)
+2. **4-Layer Single-Handed `CoByteUI` (`ios/Sources/CoByteUI/`)**
+   - **L1 — Full-Width Block-Frozen Message Stream**: `16pt` editorial layout with immutable AST block freezing for 60fps streaming, GFM Markdown, `13pt SF Mono` horizontally scrollable syntax-highlighted code blocks with **Copy** and **@cite**, aggregated read-only Tool Call groups, collapsible Reasoning blocks, `<80pt` bottom pinning, floating **Jump to live** pill, and top-anchor-preserving pagination.
+   - **L2 — `62pt` Thumb Dock & `8pt` Quick-Switcher Strip**: One-thumb bottom controls for Threads/Projects, Workbench Sheet (S/M/L), Terminal, New Thread, and Composer focus, paired with a compact transport/Host/Project/Worktree switcher strip.
+   - **L3 — Pairing, Biometrics & Hierarchy**: Native `AVFoundation` QR camera scanner (with manual paste fallback and 6-digit SAS verification), FaceID / TouchID (`LocalAuthentication`) gate, and Project → Worktree → Thread hierarchy with fuzzy search, pin/archive/snooze, swipe actions, and parent–child Subagents drill-down.
+   - **L4 — Mutually Exclusive Super Composer & Pending Decision Tray**: Opening the keyboard automatically collapses any expanded Decision Tray into a compact top countdown bar; tapping the bar reverses focus. Handles `approval` (with diff preview), single/multi-select `ask_question`, masked `request_secret` (zero plaintext persistence), 10-minute TTL `hostApprovals`, voice dictation, `/slash` & `@file` menus, encrypted `media.upload`, Queue Steer/Reorder half-sheet, and graded Haptics.
+   - **Universal iPad Layout**: Adapts via `NavigationSplitView` (`TARGETED_DEVICE_FAMILY: "1,2"`) with hardware keyboard shortcuts on regular horizontal size classes.
+
+3. **Native Terminal & Pre-Warmed WebCore Workbench (`ios/Sources/CoBytePluginUI/`)**
+   - **Interactive ANSI/VT100 PTY Terminal**: Native `ANSITerminalEmulator` + `NativeTerminalWorkbenchView` bound to host `terminal.session` over E2EE, supporting 256-color/TrueColor SGR, alternate screen buffer, dynamic `cols x rows` resize, and a 2-row `44pt` `TerminalAccessoryBar` (modifiers, arrows, and configurable Quick Commands).
+   - **Pre-Warmed Sandboxed `WKWebView` WebCore (`339.1 KiB` / `99.23 kB` gzip)**: Built by `scripts/build-ios-webcore.ts` from the completely isolated Vite profile (`apps/web/ios-embed.html`, `apps/web/vite.ios-embed.config.ts`, `apps/web/src/ios-embed/`), stripping heavy Office/PDF WASM chunks (`@betteroffice/*`, `pdfjs-dist`, `sql.js`) and leaving PC desktop `WorkspaceDockShell` and `apps/desktop` untouched. Served locally via `cobyte-embed://` with a non-persistent `WKWebsiteDataStore` inside persistent **S (110pt Peek)** / **M (45%)** / **L (95%)** Sheet Detents, providing Unified Git Diff (with line-tap `@cite`), PR/CI/Issues, File Tree, Remote Browser Preview (`390pt`/`1280pt`), HTML Render, Control Center, and all 21 Server Settings pages.
+   - **Native Quick Look & Gesture Safety**: Routes Office, PDF, and binary attachments through native `QLPreviewController` (`NativeQuickLookCoordinator`) and suppresses iOS `interactivePopGestureRecognizer` edge-swipe-back inside horizontal code, Diff, PTY, and Preview surfaces (`EdgeSwipeBackSuppression`).
+
+4. **Native App & Ecosystem Extensions (`ios/XcodeApp/`)**
+   - Shared App Group: `group.eat.didyou.cobyte`
+   - Shared Keychain Access Group: `$(AppIdentifierPrefix)eat.didyou.cobyte.shared`
+   - Targets generated from `ios/XcodeApp/project.yml`:
+     - `CoByte` (`eat.didyou.cobyte`): Universal iPhone/iPad host app.
+     - `CoByteNotificationService` (`eat.didyou.cobyte.NotificationService`): Decrypts E2EE APNs notifications before display.
+     - `CoByteWidgetExtension`: ActivityKit Live Activity (Dynamic Island + Lock Screen turn progress & approval badge) and WidgetKit Home/Lock Screen widgets reading sanitized App Group snapshots.
+     - `CoByteShareExtension`: Accepts shared text, URLs, images, and files into the encrypted `PersistentOutbox` + `media.upload` intake queue.
+
+---
+
+## Local Build & Verification
+
+### Any Platform (Windows / Linux / macOS)
 
 ```sh
-cd mobile-shell
-npm ci
-npm run check            # tsc --noEmit + node:test (manifest, lifecycle, bridge, policy)
-npm run assets:sync      # needs apps/remote/dist from `vp run --filter @cobyte/remote build`
-npm run assets:verify
+# Rebuild and verify the isolated iOS WebCore workbench bundle (SHA-256 + <1.5 MiB + zero forbidden WASM)
+node scripts/build-ios-webcore.ts
+
+# Verify zero-telemetry and core host seams
+node scripts/check-zero-telemetry.ts
+node scripts/check-seams.ts --base develop
+
+# Run remote gateway & WebCore embed unit/integration tests
+vp test run apps/server/src/plugins/RemoteGatewayPhase1.test.ts apps/web/src/ios-embed/iosEmbed.test.ts
 ```
 
-## First TestFlight build
-
-### One-time Apple setup
-
-1. Register App IDs `dev.cobyte.mobile`, `dev.cobyte.mobile.widget`, `dev.cobyte.mobile.share`; enable Push Notifications on the app ID and App Groups on all three, using group `group.dev.cobyte.mobile`.
-2. Create an Apple Distribution certificate and export it as `.p12`.
-3. Create three App Store provisioning profiles, one per App ID.
-4. Create the App Store Connect record for `dev.cobyte.mobile` and an App Store Connect API key (App Manager role).
-5. For release builds change `aps-environment` in `ios-templates/App/App.entitlements` to `production`.
-
-### GitHub secrets
-
-| Secret                                                                            | Content                                     |
-| --------------------------------------------------------------------------------- | ------------------------------------------- |
-| `APPLE_TEAM_ID`                                                                   | 10-character team ID                        |
-| `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`                                        | `base64 -i cert.p12` and its password       |
-| `IOS_PROFILE_APP_BASE64`, `IOS_PROFILE_WIDGET_BASE64`, `IOS_PROFILE_SHARE_BASE64` | `base64 -i <profile>.mobileprovision`       |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64`                                | App Store Connect API key (only for upload) |
-
-### Run
-
-The `pull_request` path runs the Linux `shell-checks` job only; the macOS work is manual so PR validation never waits on macOS runner capacity.
-
-- **Mobile iOS Shell → Run workflow** (`workflow_dispatch`): builds `apps/remote`, locks the assets, generates the iOS project and verifies an unsigned `xcodebuild archive`. The `runner` input selects the GitHub-hosted macOS runner (`macos-latest` by default; pass `macos-15` or one of your own registered labels to pin it), and `XCODE_APP` pins a specific `/Applications/Xcode*.app` (empty uses the runner's `xcode-select` default).
-- **Release mobile iOS → Run workflow** (`workflow_dispatch`, main only): with all signing secrets set, imports the certificate and profiles, archives, exports the signed IPA and uploads the `cobyte-ios-release` artifact. Re-run with `upload_testflight = true` to push the IPA with `altool`; install through TestFlight once App Store Connect finishes processing.
-
-Signing follows the shared macOS build hub contract: a distribution `.p12` plus App Store Connect `.p8` key. The team `L9NF344PND` belongs to t3codeplus; publishing CoByte under your own team requires requesting Distribution and TestFlight profiles for the three `dev.cobyte.*` bundle IDs on that team.
-
-### Manual build on a Mac
+### macOS (Xcode 16+ & XcodeGen)
 
 ```sh
-vp run --filter @cobyte/remote build
-cd mobile-shell && npm ci && npm run assets:sync
-npx cap add ios && npx cap sync ios
-ruby scripts/configure-ios.rb <TEAM_ID>
-open ios/App/App.xcworkspace   # select the App scheme, sign, Archive
+# 1. Build the deterministic offline WebCore bundle
+node scripts/build-ios-webcore.ts
+
+# 2. Build and test the SwiftPM packages (CoByteCoreTests + CoBytePluginUITests)
+swift build --package-path ios
+swift test --package-path ios
+
+# 3. Generate ios/XcodeApp/CoByte.xcodeproj and run an unsigned Simulator build (App + all Extensions)
+brew install xcodegen   # if not installed
+xcodegen generate --spec ios/XcodeApp/project.yml --project ios/XcodeApp
+xcodebuild \
+  -project ios/XcodeApp/CoByte.xcodeproj \
+  -scheme CoByte \
+  -destination "generic/platform=iOS Simulator" \
+  CODE_SIGNING_ALLOWED=NO \
+  build
 ```
 
-## Known limits
+---
 
-- The Swift templates and `configure-ios.rb` have not been compiled or run yet; the first macOS run may need small fixes.
-- Opening the host app from the Share Extension via the responder chain is restricted on recent iOS versions; the inbox is also drained when the app returns to the foreground.
-- Push payload decryption through a Notification Service Extension is not included yet; the current build handles plain APNs payloads and quick replies only.
-- The shell does not reconfigure `apps/remote`; the remote client must adopt the `src/` bridge in a follow-up.
+## GitHub Actions CI & TestFlight Release
+
+### 1. Native PR / Push CI (`.github/workflows/ios-swiftpm.yml`)
+
+Triggered on changes to `ios/**`, `apps/web/src/ios-embed/**`, `apps/web/ios-embed.html`, `apps/web/vite.ios-embed.config.ts`, `scripts/build-ios-webcore.ts`, `.github/workflows/ios-swiftpm.yml`, or `workflow_dispatch`:
+
+1. Runs on `macos-15` (Xcode 16+).
+2. Installs workspace dependencies via `./.github/actions/setup-ci-deps` and runs `node scripts/build-ios-webcore.ts` to validate deterministic WebCore bundle generation (`ios/Sources/CoBytePluginUI/Resources/WebCore/ios-embed.html` + `manifest.json`).
+3. Runs `swift build --package-path ios` and `swift test --package-path ios` (`CoByteCoreTests` + `CoBytePluginUITests`).
+4. Installs/runs `xcodegen generate --spec ios/XcodeApp/project.yml --project ios/XcodeApp`.
+5. Executes an unsigned iOS Simulator build (`CODE_SIGNING_ALLOWED=NO`) for scheme `CoByte`, compiling the main App and all embedded extensions (`CoByteNotificationService`, `CoByteWidgetExtension`, `CoByteShareExtension`).
+
+### 2. Native TestFlight Release (`.github/workflows/release-ios-native.yml`)
+
+Triggered via `workflow_dispatch` or pushing an `ios-v*` tag:
+
+- Supports an **`unsigned_dry_run: true`** input on `workflow_dispatch` so maintainers can verify WebCore embedding, SwiftPM tests, XcodeGen generation, and Release `.xcarchive` compilation on GitHub macOS runners without configuring signing secrets.
+- For signed TestFlight releases (`unsigned_dry_run: false`), the workflow imports the Apple Distribution `.p12` into an ephemeral CI keychain, installs all four provisioning profiles, generates a temporary manual-signing XcodeGen overlay (`project.ci.yml`), archives (`xcodebuild archive`), exports the signed `.ipa` (`xcodebuild -exportArchive`), uploads to TestFlight via App Store Connect API Key (`xcrun altool`), and cleans up all temporary signing files on exit.
+
+#### Required GitHub Secrets (Signed TestFlight Builds)
+
+| Secret                                             | Purpose                                                                                              |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `APPLE_TEAM_ID`                                    | 10-character Apple Developer Team ID                                                                 |
+| `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`         | Base64-encoded Apple Distribution `.p12` certificate and its export password                         |
+| `IOS_PROFILE_APP_BASE64`                           | Base64-encoded App Store provisioning profile for `CoByte` (`eat.didyou.cobyte`)                     |
+| `IOS_PROFILE_NSE_BASE64`                           | Base64-encoded App Store provisioning profile for `CoByteNotificationService`                        |
+| `IOS_PROFILE_WIDGET_BASE64`                        | Base64-encoded App Store provisioning profile for `CoByteWidgetExtension`                            |
+| `IOS_PROFILE_SHARE_BASE64`                         | Base64-encoded App Store provisioning profile for `CoByteShareExtension`                             |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` | App Store Connect API Key (`.p8`, App Manager role) for TestFlight upload (`upload_testflight=true`) |
+
+#### One-Time Apple Developer Setup
+
+1. Register App IDs for the main app (`eat.didyou.cobyte`) and all three extensions (`CoByteNotificationService`, `CoByteWidgetExtension`, `CoByteShareExtension`) matching `ios/XcodeApp/project.yml`.
+2. Enable **App Groups** (`group.eat.didyou.cobyte`) on all four App IDs, and **Push Notifications** on the main App ID.
+3. Export an **Apple Distribution** certificate as `.p12` and create four **App Store** provisioning profiles (one per target).
+4. Create an App Store Connect API Key (`.p8`) with App Manager permissions and store all values in GitHub repository Secrets.
+
+---
+
+## Superseded Legacy Reference: `mobile-shell/` (Capacitor)
+
+Prior to `cobyte-ios-full-cockpit`, CoByte evaluated a thin Capacitor wrapper in `mobile-shell/` bundling `apps/remote/dist` (`dev.cobyte.mobile`, workflows `.github/workflows/mobile-ios-shell.yml` and `.github/workflows/release-mobile-ios.yml`). That approach was superseded because the native SwiftUI + pre-warmed WebCore hybrid architecture in `ios/` delivers 60fps native scrolling, single-handed ergonomics, native ANSI/VT100 PTY terminals, E2EE APNs NSE decryption, and zero-duplication desktop workbench parity without Capacitor runtime overhead. Keep `mobile-shell/` untouched unless performing explicit legacy cleanup.

@@ -1,4 +1,6 @@
 import CoByteCore
+import CoBytePluginUI
+import Combine
 import Foundation
 import SwiftUI
 
@@ -21,39 +23,53 @@ public struct ProjectSummary: Identifiable, Hashable, Sendable {
 public struct ProjectsListView: View {
     public let projects: [ProjectSummary]
     public let connector: RelayClientConnector?
+    public let shellStore: CockpitShellStore?
     public let onShellSynced: (([ProjectSummary], [ThreadSummary]) -> Void)?
     public let onUnpair: (() -> Void)?
+    public let onOpenWorkbench: ((CoByteWorkbenchTab, ProjectSummary, String?) -> Void)?
     public let onSelectProject: (ProjectSummary) -> Void
 
     @State private var syncedProjects: [ProjectSummary] = []
     @State private var syncedThreads: [ThreadSummary] = []
+    @State private var projectDetails: [String: RelayProjectDetailReply] = [:]
+    @State private var expandedProjectIds: Set<String> = []
+    @State private var loadingDetailIds: Set<String> = []
     @State private var lastShellSequence: UInt64 = 0
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var shellRevision: UInt64 = 0
 
     public init(
         projects: [ProjectSummary] = [],
         connector: RelayClientConnector? = nil,
+        shellStore: CockpitShellStore? = nil,
         onShellSynced: (([ProjectSummary], [ThreadSummary]) -> Void)? = nil,
         onUnpair: (() -> Void)? = nil,
+        onOpenWorkbench: ((CoByteWorkbenchTab, ProjectSummary, String?) -> Void)? = nil,
         onSelectProject: @escaping (ProjectSummary) -> Void = { _ in }
     ) {
         self.projects = projects
         self.connector = connector
+        self.shellStore = shellStore
         self.onShellSynced = onShellSynced
         self.onUnpair = onUnpair
+        self.onOpenWorkbench = onOpenWorkbench
         self.onSelectProject = onSelectProject
     }
 
     private var displayedProjects: [ProjectSummary] {
-        connector != nil ? syncedProjects : projects
+        if let shellStore, !shellStore.projects.isEmpty {
+            return shellStore.projects
+        }
+        return connector != nil && !syncedProjects.isEmpty ? syncedProjects : projects
     }
 
-    private var streamTaskKey: String {
+    private var taskKey: String {
         connector.map { String(describing: ObjectIdentifier($0)) } ?? "static"
     }
 
     public var body: some View {
+        let _ = shellRevision
         List {
             if let errorMessage {
                 Section {
@@ -62,9 +78,7 @@ public struct ProjectsListView: View {
                             .font(.footnote)
                             .foregroundStyle(.red)
                         Button("Retry") {
-                            Task {
-                                await refreshShellSnapshot()
-                            }
+                            Task { _ = await refreshShellSnapshot() }
                         }
                         .buttonStyle(.bordered)
                     }
@@ -75,7 +89,7 @@ public struct ProjectsListView: View {
             if isLoading && displayedProjects.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Loading projects from relay...")
+                    Text("Loading projects...")
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)
@@ -85,22 +99,7 @@ public struct ProjectsListView: View {
                     .padding(.vertical, 8)
             } else {
                 ForEach(displayedProjects) { project in
-                    Button {
-                        onSelectProject(project)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(project.title)
-                                .font(.headline)
-                            if !project.subtitle.isEmpty {
-                                Text(project.subtitle)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
+                    projectSection(project)
                 }
             }
         }
@@ -115,41 +114,151 @@ public struct ProjectsListView: View {
         .refreshable {
             _ = await refreshShellSnapshot()
         }
-        .task(id: streamTaskKey) {
-            await observeRelayProjects()
+        .onReceive(
+            shellStore?.objectWillChange.eraseToAnyPublisher()
+                ?? Empty<Void, Never>().eraseToAnyPublisher()
+        ) { _ in
+            shellRevision &+= 1
+        }
+        .task(id: taskKey) {
+            if shellStore == nil {
+                _ = await refreshShellSnapshot()
+            }
         }
     }
 
-    @MainActor
-    private func observeRelayProjects() async {
-        guard let connector else { return }
-        guard await refreshShellSnapshot(), !Task.isCancelled else { return }
+    @ViewBuilder
+    private func projectSection(_ project: ProjectSummary) -> some View {
+        let isExpanded = expandedProjectIds.contains(project.id)
+        let detail = shellStore?.projectDetailsById[project.id] ?? projectDetails[project.id]
 
-        let targetThreadId = syncedThreads.first(where: { $0.isRunning })?.id
-            ?? syncedThreads.first?.id
-            ?? "shell"
-        do {
-            let stream = try await connector.streamThreadEvents(
-                threadId: targetThreadId,
-                afterSequence: lastShellSequence,
-                reconnectOnCleanEOF: false
-            )
-            for try await event in stream {
-                if Task.isCancelled { break }
-                if let payload = try? JSONDecoder().decode(RelayStreamEventPayload.self, from: event.payload),
-                   payload.projects != nil || payload.threads != nil
-                {
-                    applyStreamPayload(payload)
-                } else {
-                    _ = await refreshShellSnapshot()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Button {
+                    CoByteHaptics.selection()
+                    onSelectProject(project)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(Color.accentColor)
+                            Text(project.title)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            if let branch = detail?.currentBranch, !branch.isEmpty {
+                                Text(branch)
+                                    .font(.caption2.monospaced())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        if !project.subtitle.isEmpty {
+                            Text(project.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                if connector != nil {
+                    Button {
+                        toggleProjectDetail(project)
+                    } label: {
+                        if loadingDetailIds.contains(project.id) {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: isExpanded ? "chevron.up.circle" : "chevron.down.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isExpanded ? "Hide Project Details" : "Show Project Details")
                 }
             }
-        } catch is CancellationError {
+
+            if isExpanded, let detail {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let worktrees = detail.worktrees, !worktrees.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Worktrees")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(worktrees) { wt in
+                                HStack(spacing: 6) {
+                                    Image(systemName: wt.isMain == true ? "house" : "arrow.triangle.branch")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(wt.branch ?? URL(fileURLWithPath: wt.path).lastPathComponent)
+                                        .font(.caption.monospaced())
+                                    Spacer()
+                                    if onOpenWorkbench != nil {
+                                        Button("Diff") {
+                                            onOpenWorkbench?(.gitDiff, project, wt.path)
+                                        }
+                                        .font(.caption2)
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let scripts = detail.scripts, !scripts.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Scripts")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(scripts) { script in
+                                        Button {
+                                            CoByteHaptics.selection()
+                                            onOpenWorkbench?(.terminal, project, detail.workspaceRoot)
+                                        } label: {
+                                            Label(script.name, systemImage: "terminal")
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(Capsule().fill(CoByteTheme.surfaceSecondary))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 4)
+                .padding(.leading, 4)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func toggleProjectDetail(_ project: ProjectSummary) {
+        if expandedProjectIds.contains(project.id) {
+            expandedProjectIds.remove(project.id)
             return
-        } catch RelayClientConnectorError.cancelled {
-            return
-        } catch {
-            errorMessage = error.localizedDescription
+        }
+        expandedProjectIds.insert(project.id)
+        CoByteHaptics.selection()
+        Task { @MainActor in
+            loadingDetailIds.insert(project.id)
+            defer { loadingDetailIds.remove(project.id) }
+            if let shellStore {
+                _ = await shellStore.loadProjectDetail(projectId: project.id, connector: connector)
+            } else if let connector,
+                      let detail = try? await connector.fetchProjectDetail(projectId: project.id)
+            {
+                projectDetails[project.id] = detail
+            }
         }
     }
 
@@ -162,7 +271,16 @@ public struct ProjectsListView: View {
         do {
             let afterSeq: UInt64? = lastShellSequence > 0 ? lastShellSequence : nil
             let snapshot = try await connector.fetchShellSnapshot(afterSequence: afterSeq)
-            applyShellSnapshot(snapshot)
+            lastShellSequence = max(lastShellSequence, snapshot.seq)
+            if snapshot.unchanged != true {
+                if let rawProjects = snapshot.projects {
+                    syncedProjects = rawProjects.map(ProjectSummary.init(from:))
+                }
+                if let rawThreads = snapshot.threads {
+                    syncedThreads = rawThreads.map(ThreadSummary.init(from:))
+                }
+                onShellSynced?(syncedProjects, syncedThreads)
+            }
             errorMessage = nil
             return true
         } catch is CancellationError {
@@ -173,66 +291,5 @@ public struct ProjectsListView: View {
             errorMessage = error.localizedDescription
             return false
         }
-    }
-
-    @MainActor
-    private func applyShellSnapshot(_ snapshot: RelayShellSnapshotReply) {
-        lastShellSequence = max(lastShellSequence, snapshot.seq)
-        if snapshot.unchanged == true {
-            return
-        }
-        if let rawProjects = snapshot.projects {
-            syncedProjects = rawProjects.map(ProjectSummary.init(from:))
-        }
-        if let rawThreads = snapshot.threads {
-            let mapped = rawThreads.map(ThreadSummary.init(from:))
-            if snapshot.delta == true {
-                syncedThreads = Self.mergeThreads(
-                    existing: syncedThreads,
-                    updates: mapped,
-                    removedIds: snapshot.removedThreadIds ?? []
-                )
-            } else {
-                syncedThreads = mapped
-            }
-        }
-        onShellSynced?(syncedProjects, syncedThreads)
-    }
-
-    @MainActor
-    private func applyStreamPayload(_ payload: RelayStreamEventPayload) {
-        lastShellSequence = max(lastShellSequence, payload.seq)
-        if let rawProjects = payload.projects {
-            syncedProjects = rawProjects.map(ProjectSummary.init(from:))
-        }
-        if let rawThreads = payload.threads {
-            syncedThreads = Self.mergeThreads(
-                existing: syncedThreads,
-                updates: rawThreads.map(ThreadSummary.init(from:)),
-                removedIds: payload.removedThreadIds ?? []
-            )
-        }
-        onShellSynced?(syncedProjects, syncedThreads)
-    }
-
-    private static func mergeThreads(
-        existing: [ThreadSummary],
-        updates: [ThreadSummary],
-        removedIds: [String]
-    ) -> [ThreadSummary] {
-        let removedSet = Set(removedIds)
-        var byId: [String: ThreadSummary] = [:]
-        var order: [String] = []
-        for thread in existing where !removedSet.contains(thread.id) {
-            byId[thread.id] = thread
-            order.append(thread.id)
-        }
-        for thread in updates where !removedSet.contains(thread.id) {
-            if byId[thread.id] == nil {
-                order.append(thread.id)
-            }
-            byId[thread.id] = thread
-        }
-        return order.compactMap { byId[$0] }
     }
 }
