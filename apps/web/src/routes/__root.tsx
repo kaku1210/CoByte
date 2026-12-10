@@ -15,6 +15,7 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
+import { V2RootApp } from "../v2/shell/V2RootApp";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
@@ -187,14 +188,20 @@ function RootRouteBranch() {
       <AddProjectToMachineDialogHost />
     </>
   );
-  const appShell = (
-    <CommandPalette>
-      {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <AppSidebarLayout showSidebar={!isWelcome}>
-        <Outlet />
-      </AppSidebarLayout>
-    </CommandPalette>
-  );
+  const useLegacyUi =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("legacy") === "1";
+  const appShell =
+    !useLegacyUi && !isWelcome ? (
+      <V2RootApp />
+    ) : (
+      <CommandPalette>
+        {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
+        <AppSidebarLayout showSidebar={!isWelcome}>
+          <Outlet />
+        </AppSidebarLayout>
+      </CommandPalette>
+    );
 
   return (
     <>

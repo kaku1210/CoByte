@@ -1,0 +1,490 @@
+import { T, useGT } from "gt-react";
+import {
+  ArrowUpIcon,
+  BookmarkIcon,
+  CameraIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  GitBranchIcon,
+  LaptopIcon,
+  LayersIcon,
+  MessageSquareIcon,
+  PaperclipIcon,
+  PlusIcon,
+  ShieldAlertIcon,
+  SquareIcon,
+  ZapIcon,
+} from "lucide-react";
+import { useState } from "react";
+
+import type { V2ShowcaseThread } from "../data/showcaseData";
+
+type EffortLevel = "med" | "high" | "max";
+type ModeKind = "default" | "plan";
+type CollabKind = "off" | "auto" | "split";
+type PermissionKind = "full" | "auto-edits" | "manual";
+
+const PINNED_MODELS = [
+  { id: "gemini-4-neon", name: "Gemini 4 Neon", shortcut: "Ctrl+1" },
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", shortcut: "Ctrl+2" },
+  { id: "gpt-6-2-sol", name: "GPT 6.2 Sol", shortcut: "Ctrl+3" },
+] as const;
+
+export interface V2ComposerProps {
+  readonly thread: V2ShowcaseThread;
+  readonly draftText: string;
+  readonly onChangeDraft: (next: string) => void;
+  readonly onPreviewSubmit: (text: string) => void;
+}
+
+export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }: V2ComposerProps) {
+  const gt = useGT();
+  const [openPopover, setOpenPopover] = useState<"plus" | "model" | "queue" | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<string>(PINNED_MODELS[0].id);
+  const [effort, setEffort] = useState<EffortLevel>("high");
+  const [mode, setMode] = useState<ModeKind>("default");
+  const [collab, setCollab] = useState<CollabKind>("auto");
+  const [permission, setPermission] = useState<PermissionKind>("full");
+  const [draftMode, setDraftMode] = useState<"local" | "worktree">("worktree");
+  const [draftCollapsed, setDraftCollapsed] = useState(false);
+  const [approvalResolved, setApprovalResolved] = useState(false);
+  const [cooldownDismissed, setCooldownDismissed] = useState(false);
+  const [taskExpanded, setTaskExpanded] = useState(false);
+
+  const selectedModel = PINNED_MODELS.find((m) => m.id === selectedModelId) ?? PINNED_MODELS[0];
+  const nonDefaultSuffix = mode === "plan" ? `· ${gt("Plan")}` : null;
+  const canSend = draftText.trim().length > 0;
+  const queuedCount = thread.queuedPrompts?.length ?? 0;
+
+  const handleSubmit = () => {
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    if (thread.isDraft) setDraftCollapsed(true);
+    onPreviewSubmit(trimmed);
+    onChangeDraft("");
+  };
+
+  return (
+    <div className="v2-composer-dock" data-v2-composer-dock="true">
+      <div className="v2-composer-lane">
+        {/* 25px Task Progress Micro-Bar */}
+        {thread.taskProgress ? (
+          <div className="v2-task-bar">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <CheckIcon size={12} strokeWidth={1.8} style={{ color: "var(--v2-ok)" }} />
+              <span style={{ fontWeight: 600, color: "var(--v2-ink)" }}>
+                {thread.taskProgress.done}/{thread.taskProgress.total}
+              </span>
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {thread.taskProgress.currentStep}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="v2-pill-btn"
+              onClick={() => setTaskExpanded((cur) => !cur)}
+            >
+              {taskExpanded ? <T>Collapse</T> : <T>Expand</T>}
+            </button>
+          </div>
+        ) : null}
+
+        {/* 30px Amber Approval Ribbon (strictly separates control-plane one-shot vs provider tool) */}
+        {thread.pendingApproval && !approvalResolved ? (
+          <div className="v2-approval-bar" role="region" aria-label={gt("Approval")}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+              <ShieldAlertIcon size={13.5} strokeWidth={1.7} />
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {thread.pendingApproval.summary}
+              </span>
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="v2-pill-btn"
+                data-tone="warn"
+                onClick={() => setApprovalResolved(true)}
+              >
+                <T>Approve</T>
+              </button>
+              {thread.pendingApproval.kind === "provider-tool" &&
+              thread.pendingApproval.supportsAlwaysAllow ? (
+                <button
+                  type="button"
+                  className="v2-pill-btn"
+                  onClick={() => setApprovalResolved(true)}
+                >
+                  <T>Always allow</T>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="v2-pill-btn"
+                onClick={() => setApprovalResolved(true)}
+              >
+                <T>Decline</T>
+              </button>
+            </span>
+          </div>
+        ) : null}
+
+        {/* Ice-blue Rate-Limit Cooldown Bar */}
+        {thread.rateLimitCooldown && !cooldownDismissed ? (
+          <div className="v2-cooldown-bar">
+            <span>{thread.rateLimitCooldown.label}</span>
+            <span style={{ display: "inline-flex", gap: 5 }}>
+              <button
+                type="button"
+                className="v2-pill-btn"
+                data-tone="primary"
+                onClick={() => setCooldownDismissed(true)}
+              >
+                {thread.rateLimitCooldown.fallbackModel}
+              </button>
+              <button
+                type="button"
+                className="v2-pill-btn"
+                onClick={() => setCooldownDismissed(true)}
+              >
+                <T>Dismiss</T>
+              </button>
+            </span>
+          </div>
+        ) : null}
+
+        {/* Block 3 · Draft isolation pill strip (8px above composer, collapses to 0px in 160ms) */}
+        {thread.isDraft ? (
+          <div className="v2-draft-strip" data-collapsed={draftCollapsed ? "true" : undefined}>
+            <button
+              type="button"
+              className="v2-draft-chip"
+              data-active={draftMode === "local" ? "true" : undefined}
+              onClick={() => setDraftMode("local")}
+            >
+              <LaptopIcon size={11.5} strokeWidth={1.65} />
+              <span>{gt("Local")}</span>
+              <span>·</span>
+              <span>{thread.branch}</span>
+            </button>
+            <button
+              type="button"
+              className="v2-draft-chip"
+              data-active={draftMode === "worktree" ? "true" : undefined}
+              onClick={() => setDraftMode("worktree")}
+            >
+              <GitBranchIcon size={11.5} strokeWidth={1.65} />
+              <span>
+                <T>Worktree</T>
+              </span>
+            </button>
+            {draftMode === "worktree" ? (
+              <button type="button" className="v2-draft-chip">
+                <span>origin/develop</span>
+                <ChevronDownIcon size={11} strokeWidth={1.65} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Pure 3-Element Slim Composer (ZERO V1 controls, ZERO colored emojis) */}
+        <div className="v2-composer" data-v2-composer="true">
+          <textarea
+            className="v2-composer-textarea"
+            rows={1}
+            value={draftText}
+            onChange={(event) => onChangeDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                handleSubmit();
+              }
+            }}
+            placeholder={gt("Ask anything...")}
+          />
+
+          <div className="v2-composer-rail">
+            {/* Left: + and Model ▾ (4-in-1 popover) */}
+            <div className="v2-composer-left">
+              <button
+                type="button"
+                className="v2-icon-btn"
+                aria-expanded={openPopover === "plus"}
+                aria-label={gt("Add")}
+                onClick={() => setOpenPopover((cur) => (cur === "plus" ? null : "plus"))}
+              >
+                <PlusIcon size={14.5} strokeWidth={1.7} />
+              </button>
+
+              <button
+                type="button"
+                className="v2-model-btn"
+                aria-expanded={openPopover === "model"}
+                onClick={() => setOpenPopover((cur) => (cur === "model" ? null : "model"))}
+              >
+                <span>{selectedModel.name}</span>
+                {nonDefaultSuffix ? (
+                  <span className="v2-model-suffix">{nonDefaultSuffix}</span>
+                ) : null}
+                <ChevronDownIcon size={12} strokeWidth={1.65} />
+              </button>
+            </div>
+
+            {/* Right: optional >=75% context badge + monochrome Side Chat ghost + Send / Running controls */}
+            <div className="v2-composer-right">
+              {(thread.contextPct ?? 0) >= 75 ? (
+                <button type="button" className="v2-context-badge">
+                  {thread.contextPct}% · {gt("Compact")}
+                </button>
+              ) : null}
+
+              {thread.isRunning && queuedCount > 0 ? (
+                <button
+                  type="button"
+                  className="v2-queue-pill"
+                  aria-expanded={openPopover === "queue"}
+                  onClick={() => setOpenPopover((cur) => (cur === "queue" ? null : "queue"))}
+                >
+                  <LayersIcon size={11} strokeWidth={1.7} />
+                  <span>
+                    {gt("Queued")} · {queuedCount}
+                  </span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                className="v2-icon-btn v2-sidechat-btn"
+                aria-label={gt("Side chat")}
+              >
+                <MessageSquareIcon size={13.5} strokeWidth={1.65} />
+              </button>
+
+              {thread.isRunning && !canSend ? (
+                <button
+                  type="button"
+                  className="v2-send-btn"
+                  data-stop="true"
+                  aria-label={gt("Stop")}
+                >
+                  <SquareIcon size={10} fill="currentColor" strokeWidth={1.6} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="v2-send-btn"
+                  disabled={!canSend}
+                  aria-label={gt("Send")}
+                  onClick={handleSubmit}
+                >
+                  <ArrowUpIcon size={14} strokeWidth={2} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* + Quick Attach Popover */}
+          {openPopover === "plus" ? (
+            <div
+              className="v2-popover"
+              role="menu"
+              style={{ left: 6, bottom: "calc(100% + 8px)", width: 210 }}
+            >
+              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <PaperclipIcon size={13} strokeWidth={1.65} />
+                  <span>
+                    <T>Attach files</T>
+                  </span>
+                </span>
+              </button>
+              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <CameraIcon size={13} strokeWidth={1.65} />
+                  <span>
+                    <T>Capture screenshot</T>
+                  </span>
+                </span>
+              </button>
+              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <BookmarkIcon size={13} strokeWidth={1.65} />
+                  <span>
+                    <T>Stash draft</T>
+                  </span>
+                </span>
+              </button>
+            </div>
+          ) : null}
+
+          {/* 8-Row Single-Column 4-in-1 Frosted Popover (~272px) */}
+          {openPopover === "model" ? (
+            <div
+              className="v2-popover"
+              role="menu"
+              style={{ left: 36, bottom: "calc(100% + 8px)", width: 272 }}
+            >
+              {PINNED_MODELS.map((model) => {
+                const active = model.id === selectedModelId;
+                return (
+                  <div
+                    key={model.id}
+                    className="v2-popover-row"
+                    data-selected={active ? "true" : undefined}
+                    onClick={() => setSelectedModelId(model.id)}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {model.name}
+                    </span>
+                    {active ? (
+                      <div className="v2-seg" onClick={(event) => event.stopPropagation()}>
+                        {(["med", "high", "max"] as const).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            className="v2-seg-item"
+                            data-active={effort === tier ? "true" : undefined}
+                            onClick={() => setEffort(tier)}
+                          >
+                            {tier === "med"
+                              ? gt("Medium")
+                              : tier === "high"
+                                ? gt("High")
+                                : gt("Max")}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span style={{ fontSize: 10.5, color: "var(--v2-ink-3)" }}>
+                        {model.shortcut}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+                <span>
+                  <T>All models</T>
+                </span>
+                <ChevronRightIcon size={12.5} strokeWidth={1.65} />
+              </button>
+
+              <div className="v2-popover-divider" />
+
+              <div className="v2-popover-row" style={{ cursor: "default" }}>
+                <span>
+                  <T>Mode</T>
+                </span>
+                <div className="v2-seg">
+                  {(["default", "plan"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className="v2-seg-item"
+                      data-active={mode === m ? "true" : undefined}
+                      onClick={() => setMode(m)}
+                    >
+                      {m === "default" ? gt("Default") : gt("Plan")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="v2-popover-row" style={{ cursor: "default" }}>
+                <span>
+                  <T>Collaboration</T>
+                </span>
+                <div className="v2-seg">
+                  {(["off", "auto", "split"] as const).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className="v2-seg-item"
+                      data-active={collab === c ? "true" : undefined}
+                      onClick={() => setCollab(c)}
+                    >
+                      {c === "off" ? gt("Off") : c === "auto" ? gt("Auto") : gt("Split")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="v2-popover-row" style={{ cursor: "default" }}>
+                <span>
+                  <T>Permissions</T>
+                </span>
+                <div className="v2-seg">
+                  {(
+                    [
+                      { id: "full", label: gt("Full") },
+                      { id: "auto-edits", label: gt("Edits") },
+                      { id: "manual", label: gt("Ask") },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="v2-seg-item"
+                      data-active={permission === p.id ? "true" : undefined}
+                      onClick={() => setPermission(p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Queued Messages Preview & Steer Popover */}
+          {openPopover === "queue" && thread.queuedPrompts && thread.queuedPrompts.length > 0 ? (
+            <div
+              className="v2-popover"
+              role="menu"
+              style={{ right: 8, bottom: "calc(100% + 8px)", width: 292 }}
+            >
+              {thread.queuedPrompts.map((prompt) => (
+                <div key={prompt} className="v2-popover-row" style={{ cursor: "default" }}>
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {prompt}
+                  </span>
+                  <button
+                    type="button"
+                    className="v2-pill-btn"
+                    onClick={() => setOpenPopover(null)}
+                  >
+                    <ZapIcon size={10} strokeWidth={1.8} />
+                    <span>
+                      <T>Steer</T>
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

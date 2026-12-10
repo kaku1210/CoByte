@@ -1,5 +1,6 @@
 @layer theme, base, components, utilities;
 @import "tailwindcss";
+@import "./v2/styles/v2.css";
 
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));
