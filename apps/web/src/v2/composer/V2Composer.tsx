@@ -6,19 +6,27 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  Columns2Icon,
+  CompassIcon,
+  FilePenLineIcon,
   GitBranchIcon,
   LaptopIcon,
   LayersIcon,
+  ListTodoIcon,
   MessageSquareIcon,
   PaperclipIcon,
   PlusIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   SquareIcon,
+  UserIcon,
+  UsersIcon,
   ZapIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import type { V2ShowcaseThread } from "../data/showcaseData";
+import { closeV2Popover, toggleV2Popover, useV2ActivePopover } from "../state/popoverStore";
 
 type EffortLevel = "med" | "high" | "max";
 type ModeKind = "default" | "plan";
@@ -46,7 +54,7 @@ export interface V2ComposerProps {
 
 export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }: V2ComposerProps) {
   const gt = useGT();
-  const [openPopover, setOpenPopover] = useState<"plus" | "model" | "queue" | null>(null);
+  const activePopover = useV2ActivePopover();
   const [selectedModelId, setSelectedModelId] = useState<string>(PINNED_MODELS[0].id);
   const [effort, setEffort] = useState<EffortLevel>("high");
   const [mode, setMode] = useState<ModeKind>("default");
@@ -60,9 +68,20 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
 
   const selectedModel = PINNED_MODELS.find((m) => m.id === selectedModelId) ?? PINNED_MODELS[0];
   const effortLabel = effort === "med" ? gt("Medium") : effort === "high" ? gt("High") : gt("Max");
-  const nonDefaultSuffix = mode === "plan" ? `· ${gt("Plan")}` : null;
+  const modeLabel = mode === "plan" ? gt("Plan") : gt("Default");
+  const collabLabel = collab === "off" ? gt("Off") : collab === "auto" ? gt("Auto") : gt("Split");
+  const permissionLabel =
+    permission === "full" ? gt("Full") : permission === "auto-edits" ? gt("Edits") : gt("Ask");
   const canSend = draftText.trim().length > 0;
   const queuedCount = thread.queuedPrompts?.length ?? 0;
+
+  const cycleMode = () => setMode((cur) => (cur === "default" ? "plan" : "default"));
+  const cycleCollab = () =>
+    setCollab((cur) => (cur === "off" ? "auto" : cur === "auto" ? "split" : "off"));
+  const cyclePermission = () =>
+    setPermission((cur) =>
+      cur === "full" ? "auto-edits" : cur === "auto-edits" ? "manual" : "full",
+    );
 
   const handleSubmit = () => {
     const trimmed = draftText.trim();
@@ -226,7 +245,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
         ) : null}
 
         {/* Pure 3-Element Slim Composer (ZERO V1 controls, ZERO colored emojis) */}
-        <div className="v2-composer" data-v2-composer="true">
+        <div className="v2-composer" data-v2-composer="true" data-v2-popover-root="true">
           <textarea
             className="v2-composer-textarea"
             rows={1}
@@ -242,14 +261,14 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
           />
 
           <div className="v2-composer-rail">
-            {/* Left: + and Model ▾ (4-in-1 popover) */}
+            {/* Left: +, Model energy-fill pill, and 3 compact icon-only status indicators */}
             <div className="v2-composer-left">
               <button
                 type="button"
                 className="v2-icon-btn"
-                aria-expanded={openPopover === "plus"}
+                aria-expanded={activePopover === "composer-plus"}
                 aria-label={gt("Add")}
-                onClick={() => setOpenPopover((cur) => (cur === "plus" ? null : "plus"))}
+                onClick={() => toggleV2Popover("composer-plus")}
               >
                 <PlusIcon size={14.5} strokeWidth={1.7} />
               </button>
@@ -259,9 +278,9 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                 className="v2-model-btn"
                 data-model-family={selectedModel.family}
                 data-effort={effort}
-                aria-expanded={openPopover === "model"}
+                aria-expanded={activePopover === "composer-model"}
                 aria-label={`${selectedModel.name} · ${effortLabel}`}
-                onClick={() => setOpenPopover((cur) => (cur === "model" ? null : "model"))}
+                onClick={() => toggleV2Popover("composer-model")}
               >
                 <span
                   className="v2-model-effort-fill"
@@ -270,12 +289,68 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                 />
                 <span className="v2-model-btn-content">
                   <span>{selectedModel.name}</span>
-                  {nonDefaultSuffix ? (
-                    <span className="v2-model-suffix">{nonDefaultSuffix}</span>
-                  ) : null}
                   <ChevronDownIcon size={12} strokeWidth={1.65} />
                 </span>
               </button>
+
+              <div className="v2-model-modes" data-v2-model-modes="true">
+                <button
+                  type="button"
+                  className="v2-mode-glyph"
+                  data-tone={mode === "plan" ? "accent" : "muted"}
+                  aria-label={`${gt("Mode")} · ${modeLabel}`}
+                  onClick={cycleMode}
+                >
+                  {mode === "plan" ? (
+                    <ListTodoIcon size={12.5} strokeWidth={1.8} />
+                  ) : (
+                    <CompassIcon size={12.5} strokeWidth={1.65} />
+                  )}
+                  <span className="v2-mode-tip" aria-hidden>
+                    {gt("Mode")} · {modeLabel}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="v2-mode-glyph"
+                  data-tone={collab === "split" ? "violet" : collab === "auto" ? "accent" : "muted"}
+                  aria-label={`${gt("Collaboration")} · ${collabLabel}`}
+                  onClick={cycleCollab}
+                >
+                  {collab === "split" ? (
+                    <Columns2Icon size={12.5} strokeWidth={1.8} />
+                  ) : collab === "auto" ? (
+                    <UsersIcon size={12.5} strokeWidth={1.75} />
+                  ) : (
+                    <UserIcon size={12.5} strokeWidth={1.65} />
+                  )}
+                  <span className="v2-mode-tip" aria-hidden>
+                    {gt("Collaboration")} · {collabLabel}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="v2-mode-glyph"
+                  data-tone={
+                    permission === "full" ? "ok" : permission === "auto-edits" ? "accent" : "warn"
+                  }
+                  aria-label={`${gt("Permissions")} · ${permissionLabel}`}
+                  onClick={cyclePermission}
+                >
+                  {permission === "full" ? (
+                    <ShieldCheckIcon size={12.5} strokeWidth={1.75} />
+                  ) : permission === "auto-edits" ? (
+                    <FilePenLineIcon size={12.5} strokeWidth={1.75} />
+                  ) : (
+                    <ShieldAlertIcon size={12.5} strokeWidth={1.8} />
+                  )}
+                  <span className="v2-mode-tip" aria-hidden>
+                    {gt("Permissions")} · {permissionLabel}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {/* Right: optional >=75% context badge + monochrome Side Chat ghost + Send / Running controls */}
@@ -290,8 +365,8 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                 <button
                   type="button"
                   className="v2-queue-pill"
-                  aria-expanded={openPopover === "queue"}
-                  onClick={() => setOpenPopover((cur) => (cur === "queue" ? null : "queue"))}
+                  aria-expanded={activePopover === "composer-queue"}
+                  onClick={() => toggleV2Popover("composer-queue")}
                 >
                   <LayersIcon size={11} strokeWidth={1.7} />
                   <span>
@@ -332,13 +407,13 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
           </div>
 
           {/* + Quick Attach Popover */}
-          {openPopover === "plus" ? (
+          {activePopover === "composer-plus" ? (
             <div
               className="v2-popover"
               role="menu"
               style={{ left: 6, bottom: "calc(100% + 8px)", width: 210 }}
             >
-              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+              <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                   <PaperclipIcon size={13} strokeWidth={1.65} />
                   <span>
@@ -346,7 +421,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                   </span>
                 </span>
               </button>
-              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+              <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                   <CameraIcon size={13} strokeWidth={1.65} />
                   <span>
@@ -354,7 +429,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                   </span>
                 </span>
               </button>
-              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+              <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                   <BookmarkIcon size={13} strokeWidth={1.65} />
                   <span>
@@ -366,7 +441,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
           ) : null}
 
           {/* 8-Row Single-Column 4-in-1 Frosted Popover (~272px) */}
-          {openPopover === "model" ? (
+          {activePopover === "composer-model" ? (
             <div
               className="v2-popover"
               role="menu"
@@ -411,7 +486,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                 );
               })}
 
-              <button type="button" className="v2-popover-row" onClick={() => setOpenPopover(null)}>
+              <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                 <span>
                   <T>All models</T>
                 </span>
@@ -486,7 +561,9 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
           ) : null}
 
           {/* Queued Messages Preview & Steer Popover */}
-          {openPopover === "queue" && thread.queuedPrompts && thread.queuedPrompts.length > 0 ? (
+          {activePopover === "composer-queue" &&
+          thread.queuedPrompts &&
+          thread.queuedPrompts.length > 0 ? (
             <div
               className="v2-popover"
               role="menu"
@@ -505,11 +582,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                   >
                     {prompt}
                   </span>
-                  <button
-                    type="button"
-                    className="v2-pill-btn"
-                    onClick={() => setOpenPopover(null)}
-                  >
+                  <button type="button" className="v2-pill-btn" onClick={closeV2Popover}>
                     <ZapIcon size={10} strokeWidth={1.8} />
                     <span>
                       <T>Steer</T>

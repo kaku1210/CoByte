@@ -26,10 +26,12 @@
   --v2-t0-alpha: var(--v2-mat-t0-t2, 0.72);
   --v2-t1-alpha: var(--v2-mat-t1-t2, 0.52);
   --v2-glass-alpha: var(--v2-mat-glass-t2, 0.68);
+  --v2-drawer-alpha: 0.86;
   --v2-frame-bg: rgb(var(--v2-frame-rgb) / var(--v2-frame-alpha));
   --v2-t0: rgb(var(--v2-t0-rgb) / var(--v2-t0-alpha));
   --v2-t1: rgb(var(--v2-t1-rgb) / var(--v2-t1-alpha));
   --v2-glass-bg: rgb(var(--v2-glass-rgb) / var(--v2-glass-alpha));
+  --v2-drawer-bg: rgb(var(--v2-glass-rgb) / var(--v2-drawer-alpha));
   --v2-canvas-rim:
     inset 0 1px 0 rgba(255, 255, 255, var(--v2-rim-alpha, 0.22)),
     inset 0 0 0 0.5px rgba(255, 255, 255, var(--v2-edge-alpha, 0.11));
@@ -332,6 +334,7 @@ html:not(.electron-fullscreen).electron-macos [data-v2-root="true"] {
   --v2-t0-alpha: 0.9;
   --v2-t1-alpha: 0.82;
   --v2-glass-alpha: 0.88;
+  --v2-drawer-alpha: 0.94;
   --v2-canvas-rim: inset 0 1px 0 rgba(255, 255, 255, calc(var(--v2-rim-alpha, 0.2) * 0.5));
   --v2-dir-edge: inset -1px 0 0 rgba(255, 255, 255, calc(var(--v2-dir-edge-alpha, 0.08) * 0.5));
 }
@@ -345,6 +348,7 @@ html:not(.electron-fullscreen).electron-macos [data-v2-root="true"] {
   --v2-t0-alpha: 1;
   --v2-t1-alpha: 1;
   --v2-glass-alpha: 1;
+  --v2-drawer-alpha: 1;
   --v2-canvas-rim: none;
   --v2-dir-edge: none;
 }
@@ -818,7 +822,7 @@ html:not(.electron-fullscreen).electron-macos [data-v2-root="true"] {
   display: flex;
   flex-direction: column;
   border-radius: 0 14px 14px 0;
-  background: var(--v2-glass-bg);
+  background: var(--v2-drawer-bg);
   backdrop-filter: var(--v2-popover-blur);
   -webkit-backdrop-filter: var(--v2-popover-blur);
   box-shadow: var(--v2-glass-glow), var(--v2-canvas-rim), var(--v2-aux-line);
@@ -948,19 +952,14 @@ html:not(.electron-fullscreen).electron-macos [data-v2-root="true"] {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-1px);
-  transition:
-    opacity 150ms ease,
-    transform 150ms ease;
+  opacity: 0.36;
+  pointer-events: auto;
+  transition: opacity 150ms ease;
 }
 .v2-session-header:hover .v2-header-hover-actions,
 .v2-session-header:focus-within .v2-header-hover-actions,
 .v2-header-hover-actions[data-pinned="true"] {
   opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
 }
 
 /* Bespoke Liquid Glass Windows Window Controls Capsule */
@@ -1660,9 +1659,79 @@ html:not(.electron-fullscreen).electron-macos [data-v2-root="true"] {
   align-items: center;
   gap: 5px;
 }
-.v2-model-suffix {
+
+.v2-model-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--v2-pill-glass);
+  box-shadow: var(--v2-aux-line);
+}
+.v2-mode-glyph {
+  position: relative;
+  width: 22px;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--v2-ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background 130ms ease,
+    color 130ms ease,
+    transform 120ms ease;
+}
+.v2-mode-glyph:hover {
+  background: var(--v2-row-hover);
+  color: var(--v2-ink);
+}
+.v2-mode-glyph[data-tone="accent"] {
   color: var(--v2-accent);
-  font-weight: 640;
+  background: var(--v2-accent-soft);
+}
+.v2-mode-glyph[data-tone="violet"] {
+  color: var(--v2-violet);
+  background: rgba(154, 135, 255, 0.16);
+}
+.v2-mode-glyph[data-tone="ok"] {
+  color: var(--v2-ok);
+}
+.v2-mode-glyph[data-tone="warn"] {
+  color: var(--v2-warn);
+  background: var(--v2-warn-soft);
+}
+.v2-mode-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 7px);
+  transform: translateX(-50%) translateY(2px);
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--v2-glass-bg);
+  backdrop-filter: var(--v2-popover-blur);
+  -webkit-backdrop-filter: var(--v2-popover-blur);
+  box-shadow: var(--v2-glass-glow), var(--v2-aux-line);
+  color: var(--v2-ink);
+  font-size: 10.5px;
+  font-weight: 560;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 70;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+.v2-mode-glyph:hover .v2-mode-tip,
+.v2-mode-glyph:focus-visible .v2-mode-tip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 .v2-send-btn {

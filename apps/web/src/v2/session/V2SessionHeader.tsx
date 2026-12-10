@@ -14,12 +14,11 @@ import {
   TerminalIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
-
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { isElectron } from "~/env";
 import { isMacPlatform } from "~/lib/utils";
 import type { V2ShowcaseThread } from "../data/showcaseData";
+import { closeV2Popover, toggleV2Popover, useV2ActivePopover } from "../state/popoverStore";
 
 export interface V2SessionHeaderProps {
   readonly thread: V2ShowcaseThread;
@@ -27,7 +26,9 @@ export interface V2SessionHeaderProps {
 
 export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
   const gt = useGT();
-  const [openMenu, setOpenMenu] = useState<"branch" | "more" | null>(null);
+  const activePopover = useV2ActivePopover();
+  const branchOpen = activePopover === "branch";
+  const moreOpen = activePopover === "more";
   const windowControl = window.desktopBridge?.windowControl;
   const showCustomWindowControls =
     isElectron && !isMacPlatform(navigator.platform) && typeof windowControl === "function";
@@ -43,12 +44,12 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
         <span className="v2-header-title">{thread.title}</span>
 
         {!thread.isDraft ? (
-          <div className="v2-anchor v2-no-drag">
+          <div className="v2-anchor v2-no-drag" data-v2-popover-root="true">
             <button
               type="button"
               className="v2-branch-trigger"
-              aria-expanded={openMenu === "branch"}
-              onClick={() => setOpenMenu((cur) => (cur === "branch" ? null : "branch"))}
+              aria-expanded={branchOpen}
+              onClick={() => toggleV2Popover("branch")}
             >
               <GitBranchIcon size={11} strokeWidth={1.65} />
               <span>{thread.branch}</span>
@@ -59,13 +60,13 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
             </button>
 
             {/* Left micro-menu anchored directly below the branch trigger */}
-            {openMenu === "branch" ? (
+            {branchOpen ? (
               <div
                 className="v2-popover v2-no-drag"
                 role="menu"
                 style={{ left: 0, top: "calc(100% + 6px)", width: 268 }}
               >
-                <button type="button" className="v2-popover-row" onClick={() => setOpenMenu(null)}>
+                <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                     {thread.worktree ? (
                       <GitBranchIcon size={13} strokeWidth={1.65} />
@@ -79,7 +80,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                   <CopyIcon size={12} strokeWidth={1.65} />
                 </button>
 
-                <button type="button" className="v2-popover-row" onClick={() => setOpenMenu(null)}>
+                <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                     <FileDiffIcon size={13} strokeWidth={1.65} />
                     <span>
@@ -93,7 +94,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                   </span>
                 </button>
 
-                <button type="button" className="v2-popover-row" onClick={() => setOpenMenu(null)}>
+                <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                   <span>
                     <T>Switch branch</T>
                   </span>
@@ -107,7 +108,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                     type="button"
                     className="v2-pill-btn"
                     style={{ flex: 1, justifyContent: "center" }}
-                    onClick={() => setOpenMenu(null)}
+                    onClick={closeV2Popover}
                   >
                     <T>Commit</T>
                   </button>
@@ -116,7 +117,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                     className="v2-pill-btn"
                     data-tone="primary"
                     style={{ flex: 1, justifyContent: "center" }}
-                    onClick={() => setOpenMenu(null)}
+                    onClick={closeV2Popover}
                   >
                     <T>Push</T>
                   </button>
@@ -125,11 +126,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                 {thread.prNumber ? (
                   <>
                     <div className="v2-popover-divider" />
-                    <button
-                      type="button"
-                      className="v2-popover-row"
-                      onClick={() => setOpenMenu(null)}
-                    >
+                    <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                         <PullRequestGlyph.pullRequest size={13} strokeWidth={1.65} />
                         <span>#{thread.prNumber}</span>
@@ -146,33 +143,30 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
         ) : null}
       </div>
 
-      {/* Right side: auto-hides until hovering the 36px header + Liquid Glass Windows capsule */}
+      {/* Right side: subtle resting ghost icons, brighten on hover + Liquid Glass Windows capsule */}
       <div className="v2-header-right">
-        <div
-          className="v2-header-hover-actions"
-          data-pinned={openMenu === "more" ? "true" : undefined}
-        >
+        <div className="v2-header-hover-actions" data-pinned={moreOpen ? "true" : undefined}>
           <button type="button" className="v2-icon-btn" aria-label={gt("Find")}>
             <SearchIcon size={13} strokeWidth={1.65} />
           </button>
-          <div className="v2-anchor v2-no-drag">
+          <div className="v2-anchor v2-no-drag" data-v2-popover-root="true">
             <button
               type="button"
               className="v2-icon-btn"
-              aria-expanded={openMenu === "more"}
+              aria-expanded={moreOpen}
               aria-label={gt("More actions")}
-              onClick={() => setOpenMenu((cur) => (cur === "more" ? null : "more"))}
+              onClick={() => toggleV2Popover("more")}
             >
               <MoreHorizontalIcon size={14} strokeWidth={1.65} />
             </button>
 
-            {openMenu === "more" ? (
+            {moreOpen ? (
               <div
                 className="v2-popover v2-no-drag"
                 role="menu"
                 style={{ right: 0, top: "calc(100% + 6px)", width: 256 }}
               >
-                <button type="button" className="v2-popover-row" onClick={() => setOpenMenu(null)}>
+                <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                     <Code2Icon size={13} strokeWidth={1.65} />
                     <span>
@@ -182,7 +176,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                   <span style={{ color: "var(--v2-ink-3)", fontSize: 11 }}>Ctrl+O</span>
                 </button>
 
-                <button type="button" className="v2-popover-row" onClick={() => setOpenMenu(null)}>
+                <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                     <TerminalIcon size={13} strokeWidth={1.65} />
                     <span>dev</span>
@@ -192,7 +186,7 @@ export function V2SessionHeader({ thread }: V2SessionHeaderProps) {
                   </span>
                 </button>
 
-                <button type="button" className="v2-popover-row" onClick={() => setOpenMenu(null)}>
+                <button type="button" className="v2-popover-row" onClick={closeV2Popover}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
                     <PlayIcon size={13} strokeWidth={1.65} />
                     <span>

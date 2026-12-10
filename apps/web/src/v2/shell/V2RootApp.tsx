@@ -14,10 +14,12 @@ import { V2DirectoryPane } from "../directory/V2DirectoryPane";
 import { V2MessageStream } from "../session/V2MessageStream";
 import { V2SessionHeader } from "../session/V2SessionHeader";
 import { setV2Appearance, useV2Appearance } from "../state/appearanceStore";
+import { closeV2Popover, getV2ActivePopover, useV2ActivePopover } from "../state/popoverStore";
 
 export function V2RootApp() {
   const gt = useGT();
   const appearance = useV2Appearance();
+  const activePopover = useV2ActivePopover();
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [directoryCollapsed, setDirectoryCollapsed] = useState(false);
   const [arcDrawerOpen, setArcDrawerOpen] = useState(false);
@@ -41,11 +43,22 @@ export function V2RootApp() {
     setArcDrawerOpen(true);
   };
 
+  const closeArcDrawer = () => {
+    clearArcCloseTimer();
+    setArcDrawerOpen(false);
+    if (getV2ActivePopover() === "appearance") {
+      closeV2Popover();
+    }
+  };
+
   const scheduleCloseArcDrawer = () => {
     clearArcCloseTimer();
     arcCloseTimerRef.current = window.setTimeout(() => {
       arcCloseTimerRef.current = null;
       setArcDrawerOpen(false);
+      if (getV2ActivePopover() === "appearance") {
+        closeV2Popover();
+      }
     }, 180);
   };
 
@@ -79,6 +92,40 @@ export function V2RootApp() {
     };
   }, []);
 
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- unified click-outside and Escape dismissal for all V2 popovers
+  useEffect(() => {
+    if (activePopover === null && !arcDrawerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (activePopover !== null && !target.closest('[data-v2-popover-root="true"]')) {
+        closeV2Popover();
+      }
+      if (arcDrawerOpen && !target.closest(".v2-arc-drawer") && !target.closest(".v2-orb-rail")) {
+        setArcDrawerOpen(false);
+        if (getV2ActivePopover() === "appearance") {
+          closeV2Popover();
+        }
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (getV2ActivePopover() !== null) {
+        closeV2Popover();
+        return;
+      }
+      if (arcDrawerOpen) {
+        setArcDrawerOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activePopover, arcDrawerOpen]);
+
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- global window shortcut listener for V2 M1 navigation
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -86,6 +133,7 @@ export function V2RootApp() {
         event.preventDefault();
         setDirectoryCollapsed((cur) => !cur);
         setArcDrawerOpen(false);
+        closeV2Popover();
         return;
       }
       if (
@@ -130,17 +178,16 @@ export function V2RootApp() {
       isFloatingDrawer={isFloatingDrawer}
       onSelectThread={(threadId) => {
         setSelectedThreadId(threadId);
-        setArcDrawerOpen(false);
       }}
       onCreateDraft={handleCreateDraft}
       onCollapse={() => {
+        closeV2Popover();
         setDirectoryCollapsed(true);
         setArcDrawerOpen(false);
       }}
       onPin={() => {
-        clearArcCloseTimer();
+        closeArcDrawer();
         setDirectoryCollapsed(false);
-        setArcDrawerOpen(false);
       }}
       onOpenConnect={() => setConnectOpen(true)}
     />

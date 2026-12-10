@@ -27,6 +27,7 @@ import {
   type V2GlassTier,
   type V2MaterialId,
 } from "../state/appearanceStore";
+import { toggleV2Popover, useV2ActivePopover } from "../state/popoverStore";
 
 export interface V2DirectoryPaneProps {
   readonly projects: ReadonlyArray<V2ShowcaseProject>;
@@ -61,10 +62,11 @@ export function V2DirectoryPane({
 }: V2DirectoryPaneProps) {
   const gt = useGT();
   const appearance = useV2Appearance();
+  const activePopover = useV2ActivePopover();
+  const materialMenuOpen = activePopover === "appearance";
   const [query, setQuery] = useState("");
   const [collapsedProjects, setCollapsedProjects] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedParents, setExpandedParents] = useState<ReadonlySet<string>>(() => new Set());
-  const [materialMenuOpen, setMaterialMenuOpen] = useState(false);
 
   const materialOptions: ReadonlyArray<{
     readonly id: V2MaterialId;
@@ -151,8 +153,8 @@ export function V2DirectoryPane({
 
   return (
     <aside className="v2-dir" data-v2-directory="true">
-      {/* 36px drag-region top bar: Search pill + New + hover collapse */}
-      <div className="v2-dir-top v2-drag">
+      {/* 36px top bar: drag-region only when docked (never inside floating Arc drawer) */}
+      <div className={isFloatingDrawer ? "v2-dir-top" : "v2-dir-top v2-drag"}>
         <label className="v2-search-pill v2-no-drag">
           <SearchIcon size={12} strokeWidth={1.65} aria-hidden />
           <input
@@ -267,7 +269,7 @@ export function V2DirectoryPane({
       </div>
 
       {/* 36px bottom rail: Archive + connect + M1 material switcher + 4 monochrome ghost icons */}
-      <div className="v2-dir-foot" style={{ position: "relative" }}>
+      <div className="v2-dir-foot" data-v2-popover-root="true" style={{ position: "relative" }}>
         <div className="v2-dir-foot-left">
           <button type="button" className="v2-icon-btn" aria-label={gt("Archived")}>
             <ArchiveIcon size={13.5} strokeWidth={1.65} />
@@ -289,7 +291,7 @@ export function V2DirectoryPane({
             className="v2-icon-btn"
             data-active={materialMenuOpen ? "true" : undefined}
             aria-label={gt("Appearance")}
-            onClick={() => setMaterialMenuOpen((open) => !open)}
+            onClick={() => toggleV2Popover("appearance")}
           >
             <PaletteIcon size={13.5} strokeWidth={1.65} />
           </button>
@@ -306,7 +308,7 @@ export function V2DirectoryPane({
             type="button"
             className="v2-icon-btn"
             aria-label={gt("Settings")}
-            onClick={() => setMaterialMenuOpen((open) => !open)}
+            onClick={() => toggleV2Popover("appearance")}
           >
             <SettingsIcon size={13.5} strokeWidth={1.65} />
           </button>
