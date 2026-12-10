@@ -1,0 +1,1122 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CoByte V2 · A 彩透外壳 × 零分割线自身边界 × 超越主流 ADE 旗舰原型</title>
+    <style>
+      :root {
+        --ui-font:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+          "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+        --ui-mono:
+          "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: var(--ui-font);
+        color: var(--foreground, #e5e7eb);
+        -webkit-font-smoothing: antialiased;
+        letter-spacing: -0.012em;
+        user-select: none;
+      }
+      svg.sf {
+        width: 13.5px;
+        height: 13.5px;
+        flex-shrink: 0;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.65;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .root {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+
+      /* Host-Theme-Safe Top Switcher */
+      .seg-bar {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 4px;
+        padding: 4px;
+        border-radius: 12px;
+        background: var(--secondary, rgba(128, 128, 140, 0.16));
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.22));
+      }
+      .v-tab {
+        padding: 7px 9px;
+        border-radius: 8.5px;
+        border: none;
+        background: transparent;
+        color: var(--muted-foreground, #9ca3af);
+        font-family: var(--ui-font);
+        text-align: left;
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          color 0.15s;
+      }
+      .v-tab b {
+        display: block;
+        font-size: 11.6px;
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .v-tab span {
+        display: block;
+        font-size: 10px;
+        opacity: 0.8;
+        margin-top: 1.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .v-tab.on {
+        background: var(--primary, #2563eb);
+        color: var(--primary-foreground, #ffffff);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+      }
+
+      /* ==================== 562px STAGE WITH A-STYLE LUMINOUS AURORA GLASS SHELL ==================== */
+      .stage {
+        position: relative;
+        height: 562px;
+        border-radius: 20px;
+        overflow: hidden;
+        --ink: #161b26;
+        --ink-2: rgba(22, 27, 38, 0.64);
+        --ink-3: rgba(22, 27, 38, 0.4);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --ok: #16a34a;
+        --warn: #d97706;
+      }
+
+      .wallpaper {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        background: linear-gradient(138deg, #ffe3d0 0%, #ffd9ec 34%, #d1e7ff 68%, #caf7eb 100%);
+      }
+      .orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(32px);
+      }
+      .o1 {
+        width: 420px;
+        height: 420px;
+        top: -90px;
+        left: -60px;
+        background: radial-gradient(circle, rgba(255, 132, 84, 0.88) 0%, transparent 70%);
+      }
+      .o2 {
+        width: 440px;
+        height: 440px;
+        top: -75px;
+        right: -70px;
+        background: radial-gradient(circle, rgba(68, 150, 255, 0.85) 0%, transparent 70%);
+      }
+      .o3 {
+        width: 400px;
+        height: 400px;
+        bottom: -100px;
+        left: 20%;
+        background: radial-gradient(circle, rgba(162, 116, 255, 0.78) 0%, transparent 70%);
+      }
+      .o4 {
+        width: 360px;
+        height: 360px;
+        bottom: -75px;
+        right: 4%;
+        background: radial-gradient(circle, rgba(42, 212, 172, 0.82) 0%, transparent 70%);
+      }
+      .grain {
+        position: absolute;
+        inset: 0;
+        opacity: 0.03;
+        pointer-events: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+      }
+
+      /* LOCKED OUTER SHELL: Paradigm A (Arc × Craft Translucent Aurora Glass Frame, ZERO divider lines!) */
+      .a-shell {
+        position: absolute;
+        top: 12px;
+        left: 14px;
+        right: 14px;
+        bottom: 50px;
+        z-index: 2;
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.34);
+        backdrop-filter: blur(32px) saturate(200%);
+        -webkit-backdrop-filter: blur(32px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.92),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.32),
+          0 24px 55px rgba(35, 48, 85, 0.2);
+        padding: 8px;
+        display: flex;
+        gap: 6px;
+      }
+
+      /* Left Borderless Frosted Sidebar melted directly into A-Shell */
+      .a-sidebar {
+        width: 158px;
+        flex-shrink: 0;
+        padding: 8px 7px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        color: var(--ink);
+      }
+      .lights {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .lights i {
+        width: 11.5px;
+        height: 11.5px;
+        border-radius: 50%;
+        display: block;
+        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.48);
+      }
+      .lr {
+        background: radial-gradient(circle at 35% 30%, #ff8e88, #ff5f57 65%);
+      }
+      .ly {
+        background: radial-gradient(circle at 35% 30%, #ffe07d, #febc2e 65%);
+      }
+      .lg {
+        background: radial-gradient(circle at 35% 30%, #6be892, #28c840 65%);
+      }
+
+      .sb-fleet-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6.5px 9px;
+        border-radius: 9px;
+        border: none;
+        background: rgba(255, 255, 255, 0.38);
+        color: var(--ink);
+        font-family: var(--ui-font);
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+        margin-bottom: 5px;
+        transition: background 0.15s;
+      }
+      .sb-fleet-btn.active {
+        background: rgba(255, 255, 255, 0.84);
+        color: var(--accent);
+        box-shadow: 0 3px 10px rgba(35, 50, 95, 0.08);
+      }
+      .sb-cnt {
+        font-size: 9.5px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 99px;
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .sb-grp-lbl {
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        color: var(--ink-3);
+        padding: 6px 8px 2px;
+      }
+      .sb-item {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6.5px 9px;
+        border-radius: 9.5px;
+        font-size: 11.6px;
+        font-weight: 500;
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .sb-item.on {
+        background: rgba(255, 255, 255, 0.68);
+        color: var(--ink);
+        font-weight: 600;
+        box-shadow: 0 2px 8px rgba(35, 50, 95, 0.06);
+      }
+      .st-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        margin-left: auto;
+        flex-shrink: 0;
+      }
+      .st-ok {
+        background: var(--ok);
+        box-shadow: 0 0 6px rgba(22, 163, 74, 0.5);
+      }
+      .st-wait {
+        background: #f59e0b;
+      }
+
+      .sb-foot {
+        margin-top: auto;
+        padding: 6px 8px 2px;
+        font-size: 10.5px;
+        color: var(--ink-3);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .pill-mini {
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.48);
+        color: var(--ink-2);
+        font-size: 10px;
+        font-weight: 600;
+      }
+
+      /* ==================== RIGHT WORKSPACE CONTAINER (3 ZERO-LINE BOUNDARY MODES!) ==================== */
+      .work-host {
+        flex: 1;
+        min-width: 0;
+        position: relative;
+        display: flex;
+        overflow: hidden;
+        --left-ratio: 57%;
+        --top-ratio: 55%;
+      }
+
+      /* MODE 1: Tonal Seamless Planes (0px line, 0px gap — pure tonal surface boundary!) */
+      .mode-1 .work-host {
+        border-radius: 14px;
+        background: #ffffff;
+        box-shadow: 0 6px 22px rgba(35, 50, 95, 0.08);
+      }
+      .mode-1 .pane-stage {
+        background: #ffffff;
+      }
+      .mode-1 .pane-top {
+        background: #f3f6fc;
+      }
+      .mode-1 .pane-bot {
+        background: #e9eef8;
+      }
+
+      /* MODE 2: Soft Tinted Pads on Unified White Paper (0px line — soft rounded pads resting on white paper!) */
+      .mode-2 .work-host {
+        border-radius: 14px;
+        background: #ffffff;
+        box-shadow: 0 6px 22px rgba(35, 50, 95, 0.08);
+        padding: 8px;
+        gap: 8px;
+      }
+      .mode-2 .pane-stage {
+        background: #ffffff;
+        border-radius: 10px;
+      }
+      .mode-2 .right-col {
+        gap: 8px;
+      }
+      .mode-2 .pane-top {
+        background: #f3f6fc;
+        border-radius: 12px;
+      }
+      .mode-2 .pane-bot {
+        background: #f0f4fb;
+        border-radius: 12px;
+      }
+
+      /* MODE 3: Solid White Paper Stage × Translucent Frosted Ice Companion Pads (Material opacity boundary!) */
+      .mode-3 .work-host {
+        gap: 8px;
+      }
+      .mode-3 .pane-stage {
+        background: rgba(255, 255, 255, 0.93);
+        border-radius: 14px;
+        box-shadow:
+          inset 0 1px 0 #fff,
+          0 8px 24px rgba(35, 50, 95, 0.09);
+      }
+      .mode-3 .right-col {
+        gap: 8px;
+      }
+      .mode-3 .pane-top,
+      .mode-3 .pane-bot {
+        background: rgba(255, 255, 255, 0.5);
+        backdrop-filter: blur(22px) saturate(190%);
+        -webkit-backdrop-filter: blur(22px) saturate(190%);
+        border-radius: 13px;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+      }
+
+      /* Shared Pane Flex Geometry (ZERO border properties anywhere!) */
+      .pane-stage {
+        width: var(--left-ratio);
+        min-width: 195px;
+        position: relative;
+        padding: 18px 20px 62px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .right-col {
+        flex: 1;
+        min-width: 165px;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+      }
+      .pane-top {
+        height: var(--top-ratio);
+        min-height: 105px;
+        position: relative;
+        padding: 14px 15px;
+        overflow: hidden;
+      }
+      .pane-bot {
+        flex: 1;
+        min-height: 95px;
+        position: relative;
+        padding: 13px 15px;
+        overflow: hidden;
+      }
+
+      /* ZERO-LINE INVISIBLE SEAM RESIZERS (0px visible at rest; soft ice glow ONLY while dragging!) */
+      .seam-v {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: calc(var(--left-ratio) - 5px);
+        width: 10px;
+        z-index: 12;
+        cursor: col-resize;
+      }
+      .seam-h {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: calc(var(--top-ratio) - 5px);
+        height: 10px;
+        z-index: 12;
+        cursor: row-resize;
+      }
+      .seam-v::after,
+      .seam-h::after {
+        content: "";
+        position: absolute;
+        border-radius: 99px;
+        background: rgba(59, 130, 246, 0.55);
+        box-shadow: 0 0 10px rgba(59, 130, 246, 0.45);
+        opacity: 0;
+        transition: opacity 0.14s;
+      }
+      .seam-v::after {
+        top: 10%;
+        bottom: 10%;
+        left: 4px;
+        width: 2px;
+      }
+      .seam-h::after {
+        left: 10%;
+        right: 10%;
+        top: 4px;
+        height: 2px;
+      }
+      .seam-v.active::after,
+      .seam-h.active::after {
+        opacity: 1;
+      }
+
+      /* Whisper-Quiet Drag Pill Handle (Top-right of each zone, 0 border, lights up on hover for Unity swap!) */
+      .drag-pill {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        z-index: 10;
+        padding: 2px 6.5px;
+        border-radius: 99px;
+        background: rgba(22, 27, 38, 0.05);
+        color: var(--ink-3);
+        font-size: 9.5px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        cursor: grab;
+        opacity: 0.55;
+        white-space: nowrap;
+        transition:
+          opacity 0.15s,
+          background 0.15s,
+          color 0.15s;
+      }
+      .pane-stage:hover .drag-pill,
+      .pane-top:hover .drag-pill,
+      .pane-bot:hover .drag-pill {
+        opacity: 1;
+        background: rgba(37, 99, 235, 0.12);
+        color: var(--accent);
+      }
+      .drop-zone-glow {
+        box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.65) !important;
+        background-image: linear-gradient(rgba(37, 99, 235, 0.07), rgba(37, 99, 235, 0.07));
+      }
+
+      /* ==================== CONTENT TYPOGRAPHY & ADE KILLER DETAILS (ZERO LINES!) ==================== */
+      .zone-kicker {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+        margin-bottom: 8px;
+        padding-right: 54px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .tag-soft {
+        padding: 1.5px 6.5px;
+        border-radius: 6px;
+        background: rgba(37, 99, 235, 0.1);
+        color: var(--accent);
+        font-size: 9.5px;
+        font-weight: 700;
+        text-transform: none;
+        letter-spacing: 0;
+      }
+      .tag-green {
+        padding: 1.5px 6.5px;
+        border-radius: 6px;
+        background: rgba(22, 163, 74, 0.12);
+        color: var(--ok);
+        font-size: 9.5px;
+        font-weight: 700;
+        text-transform: none;
+        letter-spacing: 0;
+      }
+
+      .chat-h1 {
+        font-size: 14.5px;
+        font-weight: 700;
+        color: var(--ink);
+        margin-bottom: 11px;
+      }
+      /* User prompt as soft borderless warm-blue tint pill — even left 2px line removed! */
+      .user-soft {
+        align-self: flex-start;
+        padding: 7px 12px;
+        border-radius: 11px;
+        background: rgba(37, 99, 235, 0.08);
+        color: #1e3a8a;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 10px;
+        line-height: 1.48;
+      }
+      .tool-quiet {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10.8px;
+        color: var(--ink-3);
+        margin-bottom: 9px;
+        font-family: var(--ui-mono);
+      }
+      .prose-clean {
+        font-size: 12.4px;
+        line-height: 1.66;
+        color: var(--ink-2);
+        margin-bottom: 11px;
+      }
+      .prose-clean strong {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .code-soft {
+        font-family: var(--ui-mono);
+        font-size: 10.5px;
+        line-height: 1.62;
+        padding: 8px 10px;
+        border-radius: 9px;
+        background: rgba(22, 27, 38, 0.038);
+        color: #283144;
+        white-space: pre;
+        overflow: hidden;
+      }
+      .mode-1 .pane-top .code-soft,
+      .mode-1 .pane-bot .code-soft,
+      .mode-2 .pane-top .code-soft,
+      .mode-2 .pane-bot .code-soft {
+        background: rgba(255, 255, 255, 0.72);
+      }
+      .c-ad {
+        color: #15803d;
+        display: block;
+      }
+      .c-dl {
+        color: #be123c;
+        opacity: 0.75;
+        display: block;
+      }
+
+      /* Conductor-inspired inline diff review comment chip (Review-First UX without ugly borders!) */
+      .review-comment-chip {
+        margin-top: 7px;
+        padding: 6px 9px;
+        border-radius: 8px;
+        background: rgba(37, 99, 235, 0.09);
+        color: #1d4ed8;
+        font-size: 10.5px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      /* Soft Borderless Composer resting naturally at bottom of Stage */
+      .soft-composer {
+        position: absolute;
+        left: 16px;
+        right: 16px;
+        bottom: 13px;
+        height: 39px;
+        border-radius: 12px;
+        padding: 0 8px 0 13px;
+        background: #f3f6fc;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.5px;
+        color: var(--ink-3);
+      }
+      .send-orb {
+        width: 25px;
+        height: 25px;
+        border-radius: 8px;
+        border: none;
+        background: var(--accent);
+        color: #fff;
+        display: grid;
+        place-items: center;
+      }
+
+      /* ==================== MODE 4: BEYOND-ADE ZERO-LINE FLEET MISSION CONTROL WALL ==================== */
+      .fleet-board {
+        flex: 1;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.92);
+        padding: 16px 18px;
+        display: none;
+        flex-direction: column;
+        gap: 12px;
+        overflow: hidden;
+      }
+      .mode-4 .work-host {
+        display: none;
+      }
+      .mode-4 .fleet-board {
+        display: flex;
+      }
+      .fleet-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .fleet-grid {
+        flex: 1;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      /* Borderless tonal mission pads — ZERO 1px borders, pure soft tint boundaries! */
+      .fleet-pad {
+        border-radius: 13px;
+        padding: 13px 15px;
+        background: #f4f7fc;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .fleet-pad.needs-human {
+        background: #fef7ec;
+      }
+      .fleet-pad.ready-merge {
+        background: #effaf3;
+      }
+      .fp-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .fp-title {
+        font-size: 12.2px;
+        font-weight: 700;
+        color: var(--ink);
+      }
+      .fp-desc {
+        font-size: 11.2px;
+        color: var(--ink-2);
+        line-height: 1.5;
+      }
+      .fp-foot {
+        margin-top: auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10.3px;
+        color: var(--ink-3);
+        font-family: var(--ui-mono);
+      }
+      .fp-btn {
+        padding: 4px 10px;
+        border-radius: 7px;
+        border: none;
+        background: var(--accent);
+        color: #fff;
+        font-family: var(--ui-font);
+        font-size: 10.5px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .fp-btn.ok {
+        background: var(--ok);
+      }
+      .fp-btn.warn {
+        background: #d97706;
+      }
+
+      /* Bottom Caption Bar */
+      .foot-bar {
+        position: absolute;
+        left: 14px;
+        right: 14px;
+        bottom: 9px;
+        height: 33px;
+        z-index: 6;
+        border-radius: 10px;
+        padding: 0 13px;
+        background: rgba(255, 255, 255, 0.72);
+        backdrop-filter: blur(18px) saturate(180%);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10.8px;
+        color: var(--ink-2);
+      }
+      .foot-bar b {
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <svg style="display: none" aria-hidden="true">
+      <symbol id="i-grid" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+        <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+        <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+        <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+      </symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24">
+        <path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3z" />
+      </symbol>
+      <symbol id="i-bot" viewBox="0 0 24 24">
+        <rect x="4" y="8" width="16" height="11" rx="3" />
+        <line x1="12" y1="4" x2="12" y2="8" />
+        <circle cx="9" cy="13" r="1" />
+        <circle cx="15" cy="13" r="1" />
+      </symbol>
+      <symbol id="i-term" viewBox="0 0 24 24">
+        <polyline points="5 8 10 12 5 16" />
+        <line x1="12" y1="16" x2="19" y2="16" />
+      </symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24">
+        <circle cx="9" cy="8" r="1.4" />
+        <circle cx="15" cy="8" r="1.4" />
+        <circle cx="9" cy="15" r="1.4" />
+        <circle cx="15" cy="15" r="1.4" />
+      </symbol>
+      <symbol id="i-up" viewBox="0 0 24 24">
+        <line x1="12" y1="18" x2="12" y2="6" />
+        <polyline points="7 11 12 6 17 11" />
+      </symbol>
+    </svg>
+
+    <div class="root">
+      <div class="seg-bar">
+        <button class="v-tab on" data-m="1">
+          <b>① 无缝色阶边界 (A+C)</b><span>0线0缝 · 纯靠色块自身明度分界</span>
+        </button>
+        <button class="v-tab" data-m="2">
+          <b>② 白纸内嵌柔雾垫</b><span>整张大白纸 + 无描边圆角软垫</span>
+        </button>
+        <button class="v-tab" data-m="3">
+          <b>③ 实白主纸 × 半透副舱</b><span>靠主纸实底与副区毛玻璃材质分界</span>
+        </button>
+        <button class="v-tab" data-m="4">
+          <b>④ 超越竞品 · 全局指挥墙</b><span>吸收 Conductor/Emdash/Kanban 精华</span>
+        </button>
+      </div>
+
+      <div class="stage mode-1" id="stage">
+        <div class="wallpaper">
+          <div class="orb o1"></div>
+          <div class="orb o2"></div>
+          <div class="orb o3"></div>
+          <div class="orb o4"></div>
+          <div class="grain"></div>
+        </div>
+
+        <!-- LOCKED PARADIGM-A TRANSLUCENT AURORA GLASS SHELL -->
+        <div class="a-shell">
+          <aside class="a-sidebar">
+            <div
+              style="
+                padding: 3px 5px 11px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+              "
+            >
+              <div class="lights"><i class="lr"></i><i class="ly"></i><i class="lg"></i></div>
+              <span class="pill-mini">⇄ V1</span>
+            </div>
+
+            <button class="sb-fleet-btn" id="fleet-trigger">
+              <span style="display: inline-flex; align-items: center; gap: 6px"
+                ><svg class="sf"><use href="#i-grid" /></svg>全局指挥墙</span
+              >
+              <span class="sb-cnt">4 并行</span>
+            </button>
+
+            <div class="sb-grp-lbl">COBYTE · 7000K</div>
+            <div class="sb-item on" id="thread-trigger">
+              <svg class="sf" style="color: var(--accent)"><use href="#i-spark" /></svg
+              ><span>零分割线定调</span><i class="st-dot st-ok"></i>
+            </div>
+            <div class="sb-item">
+              <svg class="sf"><use href="#i-bot" /></svg><span>iOS 远程主舱</span
+              ><i class="st-dot st-ok"></i>
+            </div>
+            <div class="sb-item">
+              <svg class="sf"><use href="#i-term" /></svg><span>三频道更新</span
+              ><i class="st-dot st-wait"></i>
+            </div>
+            <div class="sb-item">
+              <svg class="sf"><use href="#i-bot" /></svg><span>插件市场源</span
+              ><i class="st-dot st-ok"></i>
+            </div>
+
+            <div class="sb-foot">
+              <span style="display: inline-flex; align-items: center; gap: 5px"
+                ><i class="st-dot st-ok"></i>7000K · 2ms</span
+              >
+              <span>⌘K</span>
+            </div>
+          </aside>
+
+          <!-- MODES 1 / 2 / 3: ZERO-DIVIDER-LINE DRAGGABLE WORKSPACE -->
+          <main class="work-host" id="work-host">
+            <section class="pane-stage drop-slot" data-slot="stage">
+              <span class="drag-pill" data-drag="stage"
+                ><svg class="sf" style="width: 10px; height: 10px"><use href="#i-grip" /></svg
+                >可拖换</span
+              >
+              <div class="slot-body" id="body-stage"></div>
+            </section>
+
+            <div class="seam-v" id="seam-v" title="无分割线自然交界：按住左右拖动调节宽度"></div>
+
+            <div class="right-col" id="right-col">
+              <section class="pane-top drop-slot" data-slot="top">
+                <span class="drag-pill" data-drag="top"
+                  ><svg class="sf" style="width: 10px; height: 10px"><use href="#i-grip" /></svg
+                  >可拖换</span
+                >
+                <div class="slot-body" id="body-top"></div>
+              </section>
+
+              <div class="seam-h" id="seam-h" title="无分割线自然交界：按住上下拖动调节高度"></div>
+
+              <section class="pane-bot drop-slot" data-slot="bot">
+                <span class="drag-pill" data-drag="bot"
+                  ><svg class="sf" style="width: 10px; height: 10px"><use href="#i-grip" /></svg
+                  >可拖换</span
+                >
+                <div class="slot-body" id="body-bot"></div>
+              </section>
+            </div>
+          </main>
+
+          <!-- MODE 4: ZERO-LINE FLEET MISSION CONTROL (Beats Orca / Vibe Kanban / Conductor!) -->
+          <section class="fleet-board">
+            <div class="fleet-head">
+              <div>
+                <div style="font-size: 14px; font-weight: 700; color: var(--ink)">
+                  多 Agent 全局指挥墙（零分割线 · 色温自然归类）
+                </div>
+                <div style="font-size: 11px; color: var(--ink-3); margin-top: 2px">
+                  一眼统览本机与 7000K 所有并发 Worktree：谁在跑、谁等拍板、谁过完 CI 可合并
+                </div>
+              </div>
+              <span class="tag-soft">对标超越 Vibe Kanban / Emdash / Conductor</span>
+            </div>
+
+            <div class="fleet-grid">
+              <div class="fleet-pad needs-human">
+                <div class="fp-top">
+                  <span class="fp-title">三频道自动更新 (7000K)</span
+                  ><span
+                    class="tag-soft"
+                    style="background: rgba(217, 119, 6, 0.14); color: #b45309"
+                    >待你确认 · 1项</span
+                  >
+                </div>
+                <div class="fp-desc">
+                  Internal Relay 设备登记与 10 语言校验已全绿，等待批准合并至 develop。
+                </div>
+                <div class="fp-foot">
+                  <span>feat/update-channels · :5174</span
+                  ><button class="fp-btn warn">一键批准</button>
+                </div>
+              </div>
+
+              <div class="fleet-pad">
+                <div class="fp-top">
+                  <span class="fp-title">V2 零分割线 UI 重构 (本机)</span
+                  ><span class="tag-soft">Carbon + Fable · 运行中</span>
+                </div>
+                <div class="fp-desc">
+                  已锁定 A 彩透玻璃外壳 + 0px 分割线自然色阶边界，支持五区无痕拖拽。
+                </div>
+                <div class="fp-foot">
+                  <span>feat/web-ui-v2 · HMR :5173</span
+                  ><button class="fp-btn" id="jump-back-btn">进入工作区</button>
+                </div>
+              </div>
+
+              <div class="fleet-pad">
+                <div class="fp-top">
+                  <span class="fp-title">iOS 远程全功能主舱 (7000K)</span
+                  ><span class="tag-soft">L1×3 并行 · 68%</span>
+                </div>
+                <div class="fp-desc">
+                  E2EE 全双工隧道 44 项测试已过，正在编译原生 SwiftTerm 与防抢滚列表。
+                </div>
+                <div class="fp-foot">
+                  <span>feat/ios-cockpit · Xcode</span
+                  ><span style="color: var(--accent); font-weight: 700">实时盯盘 →</span>
+                </div>
+              </div>
+
+              <div class="fleet-pad ready-merge">
+                <div class="fp-top">
+                  <span class="fp-title">插件市场 Git 源扩展</span
+                  ><span class="tag-green">✓ CI 14/14 全绿</span>
+                </div>
+                <div class="fp-desc">
+                  吸收 Orca 社区市场优点：支持 Git URL 安装与 Ed25519 指纹审批门禁。
+                </div>
+                <div class="fp-foot">
+                  <span>feat/plugin-registry · +312 -18</span
+                  ><button class="fp-btn ok">审阅并合并</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="foot-bar" id="foot-bar">
+          <span
+            ><b>① 无缝色阶边界</b>：全屏 <b>0 条分割线</b>，纯靠 <code>#FFFFFF</code> /
+            <code>#F3F6FC</code> / <code>#E9EEF8</code> 自身边界区分</span
+          >
+          <span>可拖色块交界调宽窄 · 拖右上「可拖换」互换防区</span>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        var stage = document.getElementById("stage");
+        var foot = document.getElementById("foot-bar");
+        var host = document.getElementById("work-host");
+        var rightCol = document.getElementById("right-col");
+
+        var CONTENT = {
+          chat:
+            '<div class="zone-kicker"><span>STAGE · 主对话舞台</span><span class="tag-soft">Carbon · High</span></div>' +
+            '<div class="chat-h1">去掉所有分割线，靠区域自身边界自然呼吸</div>' +
+            '<div class="user-soft">A 做外壳，不要画分割线，靠每个区域自身的边界来分割；再对比超越主流 ADE 的画面！</div>' +
+            '<div class="tool-quiet"><svg class="sf"><use href="#i-spark"/></svg><span>0px border · 纯色阶/材质自身交界 · 无痕拖拽</span></div>' +
+            '<p class="prose-clean">彻底拿掉了所有 <strong>1px 灰白线</strong>（连用户提问左侧的竖线也换成了无框柔雾块）：你看现在主区与右侧 Diff、终端之间<strong>没有画任何一条线</strong>，纯粹靠区域自身的色阶或材质边界自然分开，既有 <strong>A 与 C 的干净整洁</strong>，又依然能自由推拉和拖换位置。</p>' +
+            '<div class="soft-composer"><span>继续提问，支持 / 命令 与 @ 引用…</span><button class="send-orb"><svg class="sf" style="width:12px;height:12px"><use href="#i-up"/></svg></button></div>',
+
+          diff:
+            '<div class="zone-kicker"><span>DIFF 审阅</span><span class="tag-green">+18 -4 · CI ✓</span></div>' +
+            '<div class="code-soft"><span class="c-dl">- borderLeft: "1px solid"</span><span class="c-ad">+ // 0-line surface tone</span><span class="c-ad">+ tone: "ice-mist-100"</span></div>' +
+            '<div class="review-comment-chip"><span>点行号一键批注回传 Agent</span><span>批注 →</span></div>',
+
+          term:
+            '<div class="zone-kicker"><span>TERMINAL</span><span class="tag-soft">隔离 :5173</span></div>' +
+            '<div class="code-soft">$ vp run dev --port 5173\n<span class="c-ad">✓ HMR 直连 7000K · 14/14 OK</span></div>',
+        };
+
+        var slotState = { stage: "chat", top: "diff", bot: "term" };
+
+        function renderSlots() {
+          document.getElementById("body-stage").innerHTML = CONTENT[slotState.stage];
+          document.getElementById("body-top").innerHTML = CONTENT[slotState.top];
+          document.getElementById("body-bot").innerHTML = CONTENT[slotState.bot];
+        }
+        renderSlots();
+
+        var CAPTIONS = {
+          1: [
+            "<b>① 无缝色阶边界 (A+C)</b>：全屏 <b>0 条分割线</b>，纯靠 <code>#FFF</code> / <code>#F3F6FC</code> / <code>#E9EEF8</code> 色块自身边缘自然切分",
+            "拖色块交界无痕缩放 · 拖「可拖换」互换区域",
+          ],
+          2: [
+            "<b>② 白纸内嵌柔雾垫</b>：整张纯白大底纸托底，右侧为两块<b>无描边、无阴影圆角柔雾软垫</b>（白纸留白即天然边界）",
+            "拖两区之间留白无痕缩放 · 拖「可拖换」互换",
+          ],
+          3: [
+            "<b>③ 实白主纸 × 半透冰晶副舱</b>：主舞台保持 93% 纯净实白大纸，右侧副面板为 50% 半透毛玻璃，靠<b>实与透材质边界</b>分主次",
+            "拖主纸与副舱交界缩放 · 拖「可拖换」互换",
+          ],
+          4: [
+            "<b>④ 超越竞品 · 全局指挥墙</b>：把 Vibe Kanban 的并行总览、Emdash 的端口隔离、Conductor 的极速审阅融进零线玻璃画布",
+            "点左上会话或「进入工作区」切回单会话视图",
+          ],
+        };
+
+        function setMode(m) {
+          stage.className = "stage mode-" + m;
+          document.querySelectorAll(".v-tab").forEach(function (t) {
+            t.classList.toggle("on", t.dataset.m === m);
+          });
+          document.getElementById("fleet-trigger").classList.toggle("active", m === "4");
+          document.getElementById("thread-trigger").classList.toggle("on", m !== "4");
+          foot.innerHTML = "<span>" + CAPTIONS[m][0] + "</span><span>" + CAPTIONS[m][1] + "</span>";
+        }
+
+        document.querySelectorAll(".v-tab").forEach(function (t) {
+          t.addEventListener("click", function () {
+            setMode(t.dataset.m);
+          });
+        });
+        document.getElementById("fleet-trigger").addEventListener("click", function () {
+          setMode("4");
+        });
+        document.getElementById("thread-trigger").addEventListener("click", function () {
+          setMode("1");
+        });
+        document.getElementById("jump-back-btn").addEventListener("click", function () {
+          setMode("1");
+        });
+
+        /* Invisible Zero-Line Seam Resizing */
+        var seamV = document.getElementById("seam-v");
+        seamV.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          seamV.classList.add("active");
+          var rect = host.getBoundingClientRect();
+          function mv(ev) {
+            var pct = Math.max(
+              36,
+              Math.min(72, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100),
+            );
+            host.style.setProperty("--left-ratio", pct.toFixed(1) + "%");
+          }
+          function up() {
+            seamV.classList.remove("active");
+            window.removeEventListener("pointermove", mv);
+            window.removeEventListener("pointerup", up);
+          }
+          window.addEventListener("pointermove", mv);
+          window.addEventListener("pointerup", up);
+        });
+
+        var seamH = document.getElementById("seam-h");
+        seamH.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          seamH.classList.add("active");
+          var rect = rightCol.getBoundingClientRect();
+          function mv(ev) {
+            var pct = Math.max(
+              28,
+              Math.min(72, ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100),
+            );
+            host.style.setProperty("--top-ratio", pct.toFixed(1) + "%");
+          }
+          function up() {
+            seamH.classList.remove("active");
+            window.removeEventListener("pointermove", mv);
+            window.removeEventListener("pointerup", up);
+          }
+          window.addEventListener("pointermove", mv);
+          window.addEventListener("pointerup", up);
+        });
+
+        /* Drag-Pill Zone Swapping (Unity Modular Swap with Zero Lines!) */
+        document.querySelectorAll("[data-drag]").forEach(function (pill) {
+          pill.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            var fromSlot = pill.dataset.drag;
+            var hitSlot = null;
+            var slots = Array.from(document.querySelectorAll(".drop-slot"));
+            function mv(ev) {
+              var found =
+                slots.find(function (s) {
+                  var r = s.getBoundingClientRect();
+                  return (
+                    s.dataset.slot !== fromSlot &&
+                    ev.clientX >= r.left &&
+                    ev.clientX <= r.right &&
+                    ev.clientY >= r.top &&
+                    ev.clientY <= r.bottom
+                  );
+                }) || null;
+              hitSlot = found ? found.dataset.slot : null;
+              slots.forEach(function (s) {
+                s.classList.toggle("drop-zone-glow", found === s);
+              });
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+              slots.forEach(function (s) {
+                s.classList.remove("drop-zone-glow");
+              });
+              if (hitSlot && hitSlot !== fromSlot) {
+                var tmp = slotState[fromSlot];
+                slotState[fromSlot] = slotState[hitSlot];
+                slotState[hitSlot] = tmp;
+                renderSlots();
+              }
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

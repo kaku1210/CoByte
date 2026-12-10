@@ -1,0 +1,1994 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CoByte V2 · 全节点统一拓扑（会话目录上下自由拼装 + 极简加粗聚焦）</title>
+    <style>
+      :root {
+        --ui-font:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+          "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+        --ui-mono:
+          "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: var(--ui-font);
+        color: var(--foreground, #e5e7eb);
+        -webkit-font-smoothing: antialiased;
+        letter-spacing: -0.012em;
+        user-select: none;
+      }
+      svg.sf {
+        width: 11px;
+        height: 11px;
+        flex-shrink: 0;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.65;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .root {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      /* Host-adaptive control bar (never override CoByte :root vars) */
+      .ctrl-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 5px;
+        padding: 4px 7px;
+        border-radius: 11px;
+        background: var(--secondary, rgba(128, 128, 140, 0.16));
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.22));
+      }
+      .grp {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 3px;
+        align-items: center;
+      }
+      .c-lbl {
+        font-size: 10.8px;
+        font-weight: 700;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 0 4px;
+        white-space: nowrap;
+      }
+      .btn-chip {
+        padding: 4.5px 8.5px;
+        border-radius: 7px;
+        border: none;
+        background: transparent;
+        color: var(--muted-foreground, #9ca3af);
+        font-family: var(--ui-font);
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition:
+          background 0.14s,
+          color 0.14s;
+      }
+      .btn-chip.on {
+        background: var(--primary, #2563eb);
+        color: var(--primary-foreground, #ffffff);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+      }
+
+      /* ==================== MACOS GLASS STAGE (DAY ICE · DARK AURORA) ==================== */
+      .stage {
+        position: relative;
+        height: 590px;
+        border-radius: 20px;
+        overflow: hidden;
+        --ink: #161b26;
+        --ink-2: rgba(22, 27, 38, 0.64);
+        --ink-3: rgba(22, 27, 38, 0.38);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --ok: #16a34a;
+        --think: #3b82f6;
+      }
+      .wallpaper {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        background: linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+      }
+      .orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(32px);
+      }
+      .o1 {
+        width: 420px;
+        height: 420px;
+        top: -90px;
+        left: -60px;
+        background: radial-gradient(circle, rgba(255, 130, 82, 0.88) 0%, transparent 70%);
+      }
+      .o2 {
+        width: 440px;
+        height: 440px;
+        top: -75px;
+        right: -70px;
+        background: radial-gradient(circle, rgba(66, 148, 255, 0.86) 0%, transparent 70%);
+      }
+      .o3 {
+        width: 400px;
+        height: 400px;
+        bottom: -100px;
+        left: 20%;
+        background: radial-gradient(circle, rgba(160, 114, 255, 0.78) 0%, transparent 70%);
+      }
+      .o4 {
+        width: 360px;
+        height: 360px;
+        bottom: -75px;
+        right: 4%;
+        background: radial-gradient(circle, rgba(40, 210, 170, 0.82) 0%, transparent 70%);
+      }
+      .grain {
+        position: absolute;
+        inset: 0;
+        opacity: 0.03;
+        pointer-events: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+      }
+
+      /* Outer Translucent Aurora Glass Frame */
+      .a-window {
+        position: absolute;
+        top: 9px;
+        left: 11px;
+        right: 11px;
+        bottom: 38px;
+        z-index: 2;
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.36);
+        backdrop-filter: blur(32px) saturate(200%);
+        -webkit-backdrop-filter: blur(32px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.94),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+          0 24px 55px rgba(35, 48, 85, 0.22);
+        padding: 6px 8px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .win-topbar {
+        height: 26px;
+        flex-shrink: 0;
+        padding: 0 6px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--ink);
+      }
+      .lights {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        flex-shrink: 0;
+      }
+      .lights i {
+        width: 11.5px;
+        height: 11.5px;
+        border-radius: 50%;
+        display: block;
+        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.5);
+      }
+      .lr {
+        background: radial-gradient(circle at 35% 30%, #ff8e88, #ff5f57 65%);
+      }
+      .ly {
+        background: radial-gradient(circle at 35% 30%, #ffe07d, #febc2e 65%);
+      }
+      .lg {
+        background: radial-gradient(circle at 35% 30%, #6be892, #28c840 65%);
+      }
+
+      .glass-pill {
+        padding: 2px 8.5px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.58);
+        font-size: 10.2px;
+        font-weight: 600;
+        color: var(--ink);
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+        white-space: nowrap;
+      }
+      .glass-pill svg.sf {
+        width: 10px;
+        height: 10px;
+      }
+      #drawer-trigger {
+        display: none;
+        cursor: pointer;
+      }
+      .stage.drawer #drawer-trigger {
+        display: inline-flex;
+      }
+      .stage.drawer #drawer-trigger:hover {
+        background: rgba(255, 255, 255, 0.84);
+      }
+      .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--ok);
+        flex-shrink: 0;
+      }
+
+      .top-hint-pill {
+        flex: 1;
+        min-width: 60px;
+        padding: 2.5px 11px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.5);
+        font-size: 10.4px;
+        font-weight: 600;
+        color: var(--ink-2);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .top-hint-pill svg.sf {
+        width: 10.5px;
+        height: 10.5px;
+      }
+      .top-hint-pill.float-armed {
+        background: rgba(37, 99, 235, 0.2);
+        color: var(--accent);
+        box-shadow: inset 0 0 0 1.5px var(--accent);
+      }
+      .top-right {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+
+      /* ============ ONE SINGLE UNIFIED TREE ARENA (Directory IS a real panel inside arena!) ============ */
+      .win-main {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+        display: flex;
+        border-radius: 14px;
+        overflow: hidden;
+        background: #ffffff;
+        box-shadow: 0 6px 24px rgba(35, 50, 95, 0.09);
+        transition:
+          background 0.18s ease,
+          box-shadow 0.18s ease;
+      }
+      .win-main.breathing-open {
+        background: transparent;
+        box-shadow: none;
+      }
+
+      .dock-arena {
+        flex: 1;
+        min-width: 0;
+        min-height: 0;
+        position: relative;
+      }
+      .split-box {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+      .split-row {
+        flex-direction: row;
+      }
+      .split-col {
+        flex-direction: column;
+      }
+
+      .seam {
+        flex-shrink: 0;
+        position: relative;
+        z-index: 8;
+        transition:
+          width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+          height 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      .seam-row {
+        width: 0px;
+      }
+      .seam-col {
+        height: 0px;
+      }
+      .seam-row::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -5px;
+        width: 10px;
+        cursor: col-resize;
+      }
+      .seam-col::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: -5px;
+        height: 10px;
+        cursor: row-resize;
+      }
+      .win-main.breathing-open .seam-row {
+        width: 7px;
+        cursor: col-resize;
+      }
+      .win-main.breathing-open .seam-col {
+        height: 7px;
+        cursor: row-resize;
+      }
+      .seam::after {
+        content: "";
+        position: absolute;
+        border-radius: 99px;
+        background: rgba(37, 99, 235, 0.65);
+        box-shadow: 0 0 10px rgba(37, 99, 235, 0.5);
+        opacity: 0;
+        transition: opacity 0.14s;
+        pointer-events: none;
+      }
+      .seam-row::after {
+        top: 8%;
+        bottom: 8%;
+        left: -1px;
+        width: 2.5px;
+      }
+      .win-main.breathing-open .seam-row::after {
+        left: 2.2px;
+      }
+      .seam-col::after {
+        left: 8%;
+        right: 8%;
+        top: -1px;
+        height: 2.5px;
+      }
+      .win-main.breathing-open .seam-col::after {
+        top: 2.2px;
+      }
+      .seam.dragging::after,
+      .seam:hover::after {
+        opacity: 1;
+      }
+
+      /* ============ PANEL GROUP (Sessions, Directory, Terminal, Diff, Preview ALL share this!) ============ */
+      .panel-group {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        min-width: 96px;
+        min-height: 68px;
+        overflow: hidden;
+        background: var(--pg-bg);
+        transition:
+          border-radius 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+          background 0.18s ease,
+          box-shadow 0.18s ease;
+      }
+      .win-main.breathing-open .panel-group {
+        border-radius: 13px;
+        background: var(--pg-glass-bg);
+        backdrop-filter: blur(22px) saturate(185%);
+        -webkit-backdrop-filter: blur(22px) saturate(185%);
+        box-shadow:
+          inset 0 1.2px 0 rgba(255, 255, 255, 0.96),
+          0 6px 18px rgba(35, 50, 95, 0.09);
+      }
+      .tone-0 {
+        --pg-bg: #ffffff;
+        --pg-glass-bg: rgba(255, 255, 255, 0.9);
+      }
+      .tone-1 {
+        --pg-bg: #f1f5fc;
+        --pg-glass-bg: rgba(241, 245, 252, 0.86);
+      }
+      .tone-2 {
+        --pg-bg: #f7f9fe;
+        --pg-glass-bg: rgba(247, 249, 254, 0.85);
+      }
+      .tone-3 {
+        --pg-bg: #ebf1fa;
+        --pg-glass-bg: rgba(235, 241, 250, 0.84);
+      }
+
+      /* ============ ①+③ FUSED NO-GRAY-TROUGH TITLE ============ */
+      .pg-head {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 10px 2px 10px;
+        flex-shrink: 0;
+        gap: 6px;
+        background: transparent;
+      }
+      .tab-strip {
+        display: inline-flex;
+        align-items: center;
+        min-width: 0;
+        max-width: 100%;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .tab-strip::-webkit-scrollbar {
+        display: none;
+      }
+      .s-tab {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+        border: none;
+        background: transparent;
+        font-family: var(--ui-font);
+        cursor: grab;
+        white-space: nowrap;
+        transition:
+          color 0.14s,
+          background 0.14s,
+          box-shadow 0.14s;
+      }
+      .s-tab:active {
+        cursor: grabbing;
+      }
+      .s-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 96px;
+      }
+      .s-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+      .s-dot.run {
+        background: #16a34a;
+        box-shadow: 0 0 5px rgba(22, 163, 74, 0.55);
+      }
+      .s-dot.think {
+        background: #3b82f6;
+        box-shadow: 0 0 5px rgba(37, 130, 246, 0.5);
+      }
+      .s-dot.idle {
+        background: rgba(22, 27, 38, 0.28);
+      }
+
+      /* ① single-tab panel: quiet borderless ink printed on paper */
+      [data-tab-count="single"] .tab-strip {
+        background: transparent;
+        padding: 1px 0;
+      }
+      [data-tab-count="single"] .s-tab {
+        padding: 2px;
+        font-size: 10.6px;
+        font-weight: 600;
+        color: rgba(22, 27, 38, 0.48);
+      }
+      [data-tab-count="single"] .s-tab:hover,
+      .panel-group.is-focused[data-tab-count="single"] .s-tab {
+        color: var(--ink);
+      }
+
+      /* ③ multi-tab merged panel (>=2 tabs): soft droplet capsule */
+      [data-tab-count="multi"] .tab-strip {
+        gap: 2px;
+        padding: 2px;
+        border-radius: 99px;
+        background: rgba(22, 27, 38, 0.048);
+      }
+      [data-tab-count="multi"] .s-tab {
+        padding: 2.5px 8px;
+        border-radius: 99px;
+        font-size: 10.5px;
+        font-weight: 550;
+        color: rgba(22, 27, 38, 0.45);
+      }
+      [data-tab-count="multi"] .s-tab:hover {
+        color: var(--ink);
+      }
+      [data-tab-count="multi"] .s-tab.on {
+        background: #ffffff;
+        color: var(--ink);
+        font-weight: 650;
+        box-shadow:
+          0 2px 6px rgba(25, 42, 85, 0.13),
+          inset 0 1px 0 #ffffff;
+      }
+
+      /* ============ LOCKED #2: hover-only right-corner pure icon capsule ============ */
+      .hover-aux {
+        position: absolute;
+        top: 6px;
+        right: 7px;
+        z-index: 12;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px 3px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.86);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        box-shadow:
+          0 4px 14px rgba(25, 40, 80, 0.14),
+          0 0 0 0.5px rgba(22, 27, 38, 0.08);
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-2px);
+        transition:
+          opacity 0.14s ease,
+          transform 0.14s ease;
+      }
+      .panel-group:hover .hover-aux,
+      .float-win:hover .hover-aux {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+      }
+      .aux-btn {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+      }
+      .aux-btn svg.sf {
+        width: 10.5px;
+        height: 10.5px;
+      }
+      .aux-btn:hover {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      /* ============ CLEAN BADGE-FREE SESSION DIRECTORY ROWS ============ */
+      .sess-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .sess-row {
+        display: flex;
+        align-items: center;
+        gap: 6.5px;
+        padding: 5.5px 8px;
+        border-radius: 8.5px;
+        cursor: grab;
+        transition:
+          background 0.13s ease,
+          color 0.13s ease;
+      }
+      .sess-row:hover {
+        background: rgba(22, 27, 38, 0.042);
+      }
+      .sess-row:active {
+        cursor: grabbing;
+      }
+      .sess-row .s-dot {
+        width: 5.5px;
+        height: 5.5px;
+      }
+      /* Open on canvas = bold crisp ink; Off-canvas = soft light normal weight */
+      .sess-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 11px;
+        font-weight: 650;
+        color: var(--ink);
+      }
+      .sess-row.off .sess-name {
+        font-weight: 440;
+        color: var(--ink-3);
+      }
+      .sess-row.off .s-dot {
+        opacity: 0.45;
+        box-shadow: none;
+      }
+      /* Active / hovered mouse focus = single gentle soft highlight! */
+      .sess-row.focused {
+        background: var(--accent-soft);
+      }
+      .sess-row.focused .sess-name {
+        color: var(--accent);
+        font-weight: 680;
+      }
+
+      /* Arc Optional Floating Drawer (only used when user toggles Arc Drawer mode) */
+      .arc-drawer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 186px;
+        z-index: 48;
+        padding: 9px 8px;
+        display: none;
+        flex-direction: column;
+        gap: 5px;
+        transform: translateX(-106%);
+        transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+        background: rgba(255, 255, 255, 0.78);
+        backdrop-filter: blur(28px) saturate(195%);
+        -webkit-backdrop-filter: blur(28px) saturate(195%);
+        border-radius: 0 14px 14px 0;
+        box-shadow:
+          14px 0 38px rgba(25, 40, 80, 0.22),
+          inset 1px 0 0 rgba(255, 255, 255, 0.85);
+      }
+      .stage.drawer .arc-drawer {
+        display: flex;
+      }
+      .stage.drawer.drawer-open .arc-drawer {
+        transform: translateX(0);
+      }
+
+      /* ============ EDITORIAL CARD-FREE SESSION STREAM ============ */
+      .pg-body {
+        flex: 1;
+        min-height: 0;
+        padding: 5px 10px 9px;
+        overflow-y: auto;
+        font-size: 11px;
+        color: var(--ink);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .pg-body::-webkit-scrollbar {
+        width: 4px;
+      }
+      .pg-body::-webkit-scrollbar-thumb {
+        background: rgba(22, 27, 38, 0.14);
+        border-radius: 4px;
+      }
+      .u-ask {
+        padding: 5.5px 9px;
+        border-radius: 10px;
+        background: rgba(37, 99, 235, 0.085);
+        color: #1e3a8a;
+        font-weight: 600;
+        font-size: 10.7px;
+        line-height: 1.45;
+        width: fit-content;
+        max-width: 98%;
+      }
+      .ai-txt {
+        font-size: 10.8px;
+        line-height: 1.54;
+        color: var(--ink-2);
+      }
+      .ai-txt strong {
+        color: var(--ink);
+        font-weight: 650;
+      }
+      .code-strip {
+        font-family: var(--ui-mono);
+        font-size: 9.8px;
+        line-height: 1.58;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: rgba(22, 27, 38, 0.044);
+        white-space: pre;
+        overflow-x: auto;
+        color: var(--ink-2);
+      }
+      .code-ok {
+        color: #15803d;
+        font-weight: 600;
+      }
+      .code-bad {
+        color: #be123c;
+      }
+      .prog-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10px;
+        color: var(--ink-2);
+      }
+      .prog-bar {
+        flex: 1;
+        height: 5px;
+        border-radius: 99px;
+        background: rgba(37, 99, 235, 0.12);
+        overflow: hidden;
+        min-width: 24px;
+      }
+      .prog-bar > i {
+        display: block;
+        height: 100%;
+        border-radius: 99px;
+        background: linear-gradient(90deg, #2563eb, #60a5fa);
+      }
+      .slim-composer {
+        margin-top: auto;
+        padding: 5px 6px 5px 9px;
+        border-radius: 9.5px;
+        background: rgba(22, 27, 38, 0.042);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10px;
+        color: var(--ink-3);
+      }
+      .slim-composer span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .send-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 6px;
+        background: var(--accent);
+        color: #fff;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+      .send-dot svg.sf {
+        width: 9.5px;
+        height: 9.5px;
+      }
+
+      /* ============ TEAR-OFF FLOATING WINDOW & DROP OVERLAY ============ */
+      .float-win {
+        position: absolute;
+        z-index: 40;
+        border-radius: 15px;
+        background: rgba(255, 255, 255, 0.84);
+        backdrop-filter: blur(28px) saturate(200%);
+        -webkit-backdrop-filter: blur(28px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px #ffffff,
+          0 22px 50px rgba(22, 34, 68, 0.26),
+          0 4px 14px rgba(22, 34, 68, 0.1);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        cursor: move;
+      }
+      .float-win .pg-body {
+        cursor: default;
+      }
+      .float-resize {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        width: 12px;
+        height: 12px;
+        cursor: nwse-resize;
+        opacity: 0.38;
+      }
+
+      .drop-ind {
+        position: absolute;
+        z-index: 60;
+        pointer-events: none;
+        border-radius: 11px;
+        background: rgba(37, 99, 235, 0.2);
+        backdrop-filter: blur(6px);
+        box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.78);
+        display: grid;
+        place-items: center;
+        color: #1e40af;
+        font-size: 10.5px;
+        font-weight: 700;
+        text-align: center;
+        padding: 4px;
+      }
+      .tear-ghost {
+        position: fixed;
+        z-index: 9999;
+        pointer-events: none;
+        padding: 5px 11px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.92);
+        backdrop-filter: blur(18px);
+        box-shadow:
+          0 14px 32px rgba(25, 40, 80, 0.25),
+          inset 0 1px 0 #fff;
+        color: var(--accent, #2563eb);
+        font-size: 11px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .foot-bar {
+        position: absolute;
+        left: 11px;
+        right: 11px;
+        bottom: 5px;
+        height: 27px;
+        z-index: 5;
+        border-radius: 9px;
+        padding: 0 11px;
+        background: rgba(255, 255, 255, 0.74);
+        backdrop-filter: blur(18px);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 10.1px;
+        color: var(--ink-2);
+      }
+      .foot-bar b {
+        color: var(--accent);
+        font-weight: 700;
+      }
+
+      /* ==================== DARK AURORA THEME ==================== */
+      .stage.theme-dark {
+        --ink: #e9edf8;
+        --ink-2: rgba(233, 237, 248, 0.64);
+        --ink-3: rgba(233, 237, 248, 0.36);
+        --accent: #60a5fa;
+        --accent-soft: rgba(96, 165, 250, 0.16);
+      }
+      .stage.theme-dark .wallpaper {
+        background: linear-gradient(138deg, #080b15 0%, #0d1526 38%, #0a1b26 72%, #131033 100%);
+      }
+      .stage.theme-dark .o1 {
+        background: radial-gradient(circle, rgba(0, 224, 170, 0.55) 0%, transparent 70%);
+      }
+      .stage.theme-dark .o2 {
+        background: radial-gradient(circle, rgba(59, 110, 255, 0.6) 0%, transparent 70%);
+      }
+      .stage.theme-dark .o3 {
+        background: radial-gradient(circle, rgba(150, 95, 255, 0.5) 0%, transparent 70%);
+      }
+      .stage.theme-dark .o4 {
+        background: radial-gradient(circle, rgba(0, 170, 255, 0.45) 0%, transparent 70%);
+      }
+      .stage.theme-dark .a-window {
+        background: rgba(13, 17, 28, 0.48);
+        box-shadow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.08),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.04),
+          0 24px 55px rgba(0, 0, 0, 0.5);
+      }
+      .stage.theme-dark .win-main {
+        background: #151924;
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+      }
+      .stage.theme-dark .win-main.breathing-open {
+        background: transparent;
+        box-shadow: none;
+      }
+      .stage.theme-dark .tone-0 {
+        --pg-bg: #151a23;
+        --pg-glass-bg: rgba(21, 26, 35, 0.86);
+      }
+      .stage.theme-dark .tone-1 {
+        --pg-bg: #11161f;
+        --pg-glass-bg: rgba(17, 22, 31, 0.85);
+      }
+      .stage.theme-dark .tone-2 {
+        --pg-bg: #181e2a;
+        --pg-glass-bg: rgba(24, 30, 42, 0.85);
+      }
+      .stage.theme-dark .tone-3 {
+        --pg-bg: #0e121a;
+        --pg-glass-bg: rgba(14, 18, 26, 0.88);
+      }
+      .stage.theme-dark .top-hint-pill {
+        background: rgba(255, 255, 255, 0.07);
+        color: #aeb8d0;
+      }
+      .stage.theme-dark .glass-pill {
+        background: rgba(255, 255, 255, 0.09);
+        color: #d5ddef;
+      }
+      .stage.theme-dark .foot-bar {
+        background: rgba(10, 14, 24, 0.65);
+        color: #9aa5c0;
+      }
+      .stage.theme-dark [data-tab-count="single"] .s-tab {
+        color: rgba(233, 237, 248, 0.45);
+      }
+      .stage.theme-dark [data-tab-count="multi"] .tab-strip {
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .stage.theme-dark [data-tab-count="multi"] .s-tab {
+        color: rgba(233, 237, 248, 0.46);
+      }
+      .stage.theme-dark [data-tab-count="multi"] .s-tab.on {
+        background: rgba(244, 247, 255, 0.94);
+        color: #161b28;
+      }
+      .stage.theme-dark .sess-row:hover {
+        background: rgba(255, 255, 255, 0.05);
+      }
+      .stage.theme-dark .u-ask {
+        background: rgba(96, 165, 250, 0.14);
+        color: #b6d2ff;
+      }
+      .stage.theme-dark .code-strip,
+      .stage.theme-dark .slim-composer {
+        background: rgba(255, 255, 255, 0.052);
+      }
+      .stage.theme-dark .code-ok {
+        color: #4ade80;
+      }
+      .stage.theme-dark .code-bad {
+        color: #fb7185;
+      }
+      .stage.theme-dark .hover-aux,
+      .stage.theme-dark .float-win,
+      .stage.theme-dark .arc-drawer {
+        background: rgba(18, 23, 36, 0.86);
+        box-shadow:
+          inset 0 1px 1px rgba(255, 255, 255, 0.08),
+          0 18px 42px rgba(0, 0, 0, 0.52);
+      }
+      .stage.theme-dark .drop-ind {
+        background: rgba(59, 130, 246, 0.25);
+        color: #9dc0ff;
+        box-shadow: inset 0 0 0 2px #3b82f6;
+      }
+    </style>
+  </head>
+  <body>
+    <svg style="display: none" aria-hidden="true">
+      <symbol id="i-float" viewBox="0 0 24 24">
+        <rect x="4" y="8" width="12" height="12" rx="2" />
+        <path d="M10 4h10v10" />
+        <line x1="14" y1="10" x2="20" y2="4" />
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24">
+        <line x1="6" y1="6" x2="18" y2="18" />
+        <line x1="18" y1="6" x2="6" y2="18" />
+      </symbol>
+      <symbol id="i-dock" viewBox="0 0 24 24">
+        <line x1="17" y1="7" x2="7" y2="17" />
+        <polyline points="7 12 7 17 12 17" />
+      </symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24">
+        <line x1="4" y1="7" x2="20" y2="7" />
+        <line x1="4" y1="12" x2="20" y2="12" />
+        <line x1="4" y1="17" x2="14" y2="17" />
+      </symbol>
+      <symbol id="i-up" viewBox="0 0 24 24">
+        <line x1="12" y1="18" x2="12" y2="6" />
+        <polyline points="7 11 12 6 17 11" />
+      </symbol>
+      <symbol id="i-term" viewBox="0 0 24 24">
+        <polyline points="5 8 10 12 5 16" />
+        <line x1="12" y1="16" x2="19" y2="16" />
+      </symbol>
+      <symbol id="i-diff" viewBox="0 0 24 24">
+        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 3 14 8 19 8" />
+        <line x1="9" y1="13" x2="15" y2="13" />
+      </symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24">
+        <rect x="4" y="4" width="16" height="16" rx="3" />
+        <line x1="4" y1="9" x2="20" y2="9" />
+      </symbol>
+    </svg>
+
+    <div class="root">
+      <!-- Single Clean Control Bar -->
+      <div class="ctrl-bar">
+        <div class="grp">
+          <span class="c-lbl">Layout ▾</span>
+          <button class="btn-chip on" data-preset="underdir">目录+下置终端 (左栏上下拼装)</button>
+          <button class="btn-chip" data-preset="standard">经典左目录+三列会话</button>
+          <button class="btn-chip" data-preset="drawer">Arc 悬浮目录抽屉</button>
+        </div>
+        <div class="grp">
+          <span class="c-lbl">主题</span>
+          <button class="btn-chip on" data-theme="light">白昼冰晶</button>
+          <button class="btn-chip" data-theme="dark">暗夜极光</button>
+        </div>
+      </div>
+
+      <div class="stage" id="stage">
+        <div class="wallpaper">
+          <div class="orb o1"></div>
+          <div class="orb o2"></div>
+          <div class="orb o3"></div>
+          <div class="orb o4"></div>
+          <div class="grain"></div>
+        </div>
+
+        <div class="a-window">
+          <header class="win-topbar">
+            <div class="lights"><i class="lr"></i><i class="ly"></i><i class="lg"></i></div>
+            <span class="glass-pill" id="drawer-trigger" title="悬停 / 点击浮出会话目录">
+              <svg class="sf"><use href="#i-menu" /></svg><span>会话目录</span>
+            </span>
+            <div class="top-hint-pill" id="float-drop-pill">
+              <svg class="sf"><use href="#i-float" /></svg>
+              <span>「会话目录」本身也是自由节点！下部可任意放终端/预览/会话 · 拖此变悬浮窗</span>
+            </div>
+            <div class="top-right">
+              <span class="glass-pill"><b class="live-dot"></b>7000K</span>
+              <span class="glass-pill">⇄ V1</span>
+            </div>
+          </header>
+
+          <main class="win-main" id="win-main">
+            <!-- Arc floating drawer (active only when Layout = Arc 悬浮目录抽屉) -->
+            <aside class="arc-drawer" id="arc-drawer">
+              <div
+                style="font-size: 10.5px; font-weight: 650; color: var(--ink-2); padding: 2px 6px"
+              >
+                会话目录
+              </div>
+              <div class="sess-list" id="arc-sess-list"></div>
+            </aside>
+            <!-- Unified 100% Equal-Citizen Dock Arena -->
+            <div class="dock-arena" id="arena"></div>
+          </main>
+        </div>
+
+        <div class="foot-bar">
+          <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+            ><b>全节点平权</b>：「会话目录」上下左右均可嵌终端/预览/会话；目录已砍掉鸡肋图标，仅留<b
+              >上屏加粗 + 焦点高亮联动</b
+            ></span
+          >
+          <span style="white-space: nowrap; flex-shrink: 0">按住标题/列表行即拖</span>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        var stage = document.getElementById("stage");
+        var winMain = document.getElementById("win-main");
+        var arena = document.getElementById("arena");
+        var arcDrawer = document.getElementById("arc-drawer");
+        var arcList = document.getElementById("arc-sess-list");
+        var trig = document.getElementById("drawer-trigger");
+        var floatPill = document.getElementById("float-drop-pill");
+
+        var SESSION_ORDER = ["s1", "s2", "s3", "s4", "s5", "s6"];
+        var focusedSessionKey = "s1";
+        var lastFocusedGroupId = null;
+        var dragActive = false;
+        var drawerTimer = null;
+
+        var PANELS = {
+          directory: {
+            icon: "i-menu",
+            label: "会话目录",
+            isDirectory: true,
+          },
+          s1: {
+            dot: "run",
+            label: "三端 UI 重构",
+            isSession: true,
+            html:
+              '<div class="u-ask">会话列表下面也要能放终端或其他组件，列表别放鸡肋小图标！</div>' +
+              '<p class="ai-txt">已彻底打通！<strong>会话目录本身已并入同一棵分屏树</strong>：<br>• 看左侧——<strong>终端 Console</strong> 现在就稳稳拼在「会话目录」正下方（你也可以把预览、Diff 甚至任意会话拖到目录下面/合页进目录）；<br>• 目录行尾小图标已全砍，仅靠<strong>上屏加粗 + 鼠标移到哪个会话就高亮谁</strong>。</p>' +
+              '<div class="slim-composer"><span>回复「三端 UI 重构」…</span><span class="send-dot"><svg class="sf"><use href="#i-up"/></svg></span></div>',
+          },
+          s2: {
+            dot: "think",
+            label: "三频道更新",
+            isSession: true,
+            html:
+              '<div class="u-ask">核验桌面更新三频道的签名清单</div>' +
+              '<div class="prog-row"><span>win-x64</span><span class="prog-bar"><i style="width:100%"></i></span><span>100%</span></div>' +
+              '<div class="prog-row"><span>mac-arm</span><span class="prog-bar"><i style="width:76%"></i></span><span>76%</span></div>' +
+              '<div class="slim-composer"><span>回复「三频道更新」…</span><span class="send-dot"><svg class="sf"><use href="#i-up"/></svg></span></div>',
+          },
+          s3: {
+            dot: "run",
+            label: "iOS 远程舱",
+            isSession: true,
+            html:
+              '<div class="u-ask">手机切后台重连保留分屏焦点</div>' +
+              '<div class="code-strip"><span class="code-bad">- reconnect()</span>\n<span class="code-ok">+ resumeLease(id)</span>\n<span class="code-ok">+ syncLayout()</span></div>' +
+              '<div class="slim-composer"><span>回复「iOS 远程舱」…</span><span class="send-dot"><svg class="sf"><use href="#i-up"/></svg></span></div>',
+          },
+          s4: {
+            dot: "idle",
+            label: "插件热重载",
+            isSession: true,
+            html:
+              '<div class="u-ask">跑 seam + 零遥测双门禁</div>' +
+              '<div class="code-strip">$ check:seams\n<span style="color:#15803d">✓ 14 seams clean</span>\n$ check:telemetry\n<span style="color:#15803d">✓ 0 domains</span></div>' +
+              '<div class="slim-composer"><span>回复「插件热重载」…</span><span class="send-dot"><svg class="sf"><use href="#i-up"/></svg></span></div>',
+          },
+          s5: {
+            dot: "idle",
+            label: "零遥测门禁审计",
+            isSession: true,
+            html:
+              '<div class="u-ask">扫描全仓是否存在外部统计域名</div>' +
+              '<div class="code-strip"><span class="code-ok">✓ 0 commercial SDKs · 0 external credential reads</span></div>' +
+              '<div class="slim-composer"><span>回复「零遥测门禁审计」…</span><span class="send-dot"><svg class="sf"><use href="#i-up"/></svg></span></div>',
+          },
+          s6: {
+            dot: "think",
+            label: "MCP 动态桥接优化",
+            isSession: true,
+            html:
+              '<div class="u-ask">控制面工具延迟按需挂载</div>' +
+              '<div class="code-strip"><span class="code-ok">+ tool_search lazy bridge</span>\n<span class="code-bad">- direct layerTools</span></div>' +
+              '<div class="slim-composer"><span>回复「MCP 动态桥接优化」…</span><span class="send-dot"><svg class="sf"><use href="#i-up"/></svg></span></div>',
+          },
+          console: {
+            icon: "i-term",
+            label: "终端",
+            html: '<div class="code-strip">$ vp run dev :5173\n<span class="code-ok">✓ 已停靠在目录正下方</span>\n<span class="code-ok">✓ 亦可拖至全窗任意处</span></div>',
+          },
+          diff: {
+            icon: "i-diff",
+            label: "Diff",
+            html: '<div class="code-strip">v2/UnifiedDockTree.tsx\n<span class="code-ok">+162</span> <span class="code-bad">-0</span></div>',
+          },
+          preview: {
+            icon: "i-prev",
+            label: "预览",
+            html: '<div class="code-strip">localhost:5173/v2\n<span class="code-ok">✓ 全节点平权分屏树</span></div>',
+          },
+        };
+
+        var rootTree = null;
+        var floats = [];
+        var zSeed = 45;
+        var uidCounter = 1;
+        function uid(p) {
+          return p + "_" + ++uidCounter;
+        }
+
+        var PRESETS = {
+          /* Default shows user's exact request immediately: Terminal Console docked RIGHT UNDERNEATH Session Directory! */
+          underdir: function () {
+            stage.classList.remove("drawer", "drawer-open");
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "row",
+              ratio: 0.25,
+              a: {
+                type: "split",
+                id: uid("s"),
+                dir: "col",
+                ratio: 0.62,
+                a: { type: "group", id: uid("g"), tabs: ["directory"], active: "directory" },
+                b: { type: "group", id: uid("g"), tabs: ["console", "preview"], active: "console" },
+              },
+              b: {
+                type: "split",
+                id: uid("s"),
+                dir: "row",
+                ratio: 0.39,
+                a: { type: "group", id: uid("g"), tabs: ["s1", "s2"], active: "s1" },
+                b: {
+                  type: "split",
+                  id: uid("s"),
+                  dir: "row",
+                  ratio: 0.5,
+                  a: { type: "group", id: uid("g"), tabs: ["s3"], active: "s3" },
+                  b: { type: "group", id: uid("g"), tabs: ["s4", "diff"], active: "s4" },
+                },
+              },
+            };
+            floats = [];
+          },
+          standard: function () {
+            stage.classList.remove("drawer", "drawer-open");
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "row",
+              ratio: 0.23,
+              a: { type: "group", id: uid("g"), tabs: ["directory"], active: "directory" },
+              b: {
+                type: "split",
+                id: uid("s"),
+                dir: "col",
+                ratio: 0.78,
+                a: {
+                  type: "split",
+                  id: uid("s"),
+                  dir: "row",
+                  ratio: 0.38,
+                  a: { type: "group", id: uid("g"), tabs: ["s1", "s2"], active: "s1" },
+                  b: {
+                    type: "split",
+                    id: uid("s"),
+                    dir: "row",
+                    ratio: 0.5,
+                    a: { type: "group", id: uid("g"), tabs: ["s3"], active: "s3" },
+                    b: { type: "group", id: uid("g"), tabs: ["s4"], active: "s4" },
+                  },
+                },
+                b: {
+                  type: "group",
+                  id: uid("g"),
+                  tabs: ["console", "diff", "preview"],
+                  active: "console",
+                },
+              },
+            };
+            floats = [];
+          },
+          drawer: function () {
+            stage.classList.add("drawer");
+            stage.classList.remove("drawer-open");
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "col",
+              ratio: 0.78,
+              a: {
+                type: "split",
+                id: uid("s"),
+                dir: "row",
+                ratio: 0.38,
+                a: { type: "group", id: uid("g"), tabs: ["s1", "s2"], active: "s1" },
+                b: {
+                  type: "split",
+                  id: uid("s"),
+                  dir: "row",
+                  ratio: 0.5,
+                  a: { type: "group", id: uid("g"), tabs: ["s3"], active: "s3" },
+                  b: { type: "group", id: uid("g"), tabs: ["s4"], active: "s4" },
+                },
+              },
+              b: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["console", "diff", "preview"],
+                active: "console",
+              },
+            };
+            floats = [];
+          },
+        };
+
+        function totalDockedTabs(n) {
+          if (!n) return 0;
+          return n.type === "group" ? n.tabs.length : totalDockedTabs(n.a) + totalDockedTabs(n.b);
+        }
+
+        function findGroupByTab(key, n) {
+          if (!n) return null;
+          if (n.type === "group") return n.tabs.indexOf(key) !== -1 ? n : null;
+          return findGroupByTab(key, n.a) || findGroupByTab(key, n.b);
+        }
+        function findGroupById(id, n) {
+          if (!n) return null;
+          if (n.type === "group") return n.id === id ? n : null;
+          return findGroupById(id, n.a) || findGroupById(id, n.b);
+        }
+        function findFloatByTab(key) {
+          for (var i = 0; i < floats.length; i++)
+            if (floats[i].tabs.indexOf(key) !== -1) return floats[i];
+          return null;
+        }
+        function isSessionOnCanvas(key) {
+          return !!(findGroupByTab(key, rootTree) || findFloatByTab(key));
+        }
+
+        function removePanelEverywhere(key) {
+          function prune(n) {
+            if (!n) return null;
+            if (n.type === "group") {
+              var i = n.tabs.indexOf(key);
+              if (i !== -1) {
+                n.tabs.splice(i, 1);
+                if (n.tabs.length === 0) return null;
+                if (n.active === key) n.active = n.tabs[0];
+              }
+              return n;
+            }
+            n.a = prune(n.a);
+            n.b = prune(n.b);
+            if (!n.a) return n.b;
+            if (!n.b) return n.a;
+            return n;
+          }
+          rootTree = prune(rootTree);
+          floats = floats.filter(function (f) {
+            var i = f.tabs.indexOf(key);
+            if (i !== -1) f.tabs.splice(i, 1);
+            if (f.tabs.length === 0) return false;
+            if (f.active === key) f.active = f.tabs[0];
+            return true;
+          });
+        }
+
+        function insertIntoGroup(node, targetId, key, zone) {
+          if (!node) return { type: "group", id: uid("g"), tabs: [key], active: key };
+          if (node.type === "group") {
+            if (node.id !== targetId) return node;
+            if (zone === "center") {
+              if (node.tabs.indexOf(key) === -1) node.tabs.push(key);
+              node.active = key;
+              return node;
+            }
+            var fresh = { type: "group", id: uid("g"), tabs: [key], active: key };
+            var isRow = zone === "left" || zone === "right";
+            var first = zone === "left" || zone === "top" ? fresh : node;
+            var second = zone === "left" || zone === "top" ? node : fresh;
+            return {
+              type: "split",
+              id: uid("s"),
+              dir: isRow ? "row" : "col",
+              ratio: 0.5,
+              a: first,
+              b: second,
+            };
+          }
+          node.a = insertIntoGroup(node.a, targetId, key, zone);
+          node.b = insertIntoGroup(node.b, targetId, key, zone);
+          return node;
+        }
+
+        function dockAtRootEdge(key, edge) {
+          var fresh = { type: "group", id: uid("g"), tabs: [key], active: key };
+          if (!rootTree) {
+            rootTree = fresh;
+            return;
+          }
+          var isRow = edge === "root-left" || edge === "root-right";
+          var isFirst = edge === "root-left" || edge === "root-top";
+          rootTree = {
+            type: "split",
+            id: uid("s"),
+            dir: isRow ? "row" : "col",
+            ratio: isFirst ? 0.25 : 0.75,
+            a: isFirst ? fresh : rootTree,
+            b: isFirst ? rootTree : fresh,
+          };
+        }
+
+        function tearOffToFloat(key) {
+          if (
+            totalDockedTabs(rootTree) <= 1 &&
+            rootTree &&
+            rootTree.type === "group" &&
+            rootTree.tabs.indexOf(key) !== -1
+          )
+            return;
+          removePanelEverywhere(key);
+          var rect = arena.getBoundingClientRect();
+          floats.push({
+            id: uid("f"),
+            tabs: [key],
+            active: key,
+            x: Math.max(18, rect.width - 266),
+            y: 68,
+            w: 248,
+            h: 186,
+            z: ++zSeed,
+          });
+        }
+
+        /* Update highlight in every mounted Session Directory without rebuilding DOM! */
+        function setFocusedSession(key) {
+          if (!PANELS[key] || !PANELS[key].isSession) return;
+          focusedSessionKey = key;
+          document.querySelectorAll(".sess-row").forEach(function (r) {
+            r.classList.toggle("focused", r.dataset.skey === focusedSessionKey);
+          });
+        }
+
+        /* Populate clean badge-free Session Directory list */
+        function populateDirectoryList(container) {
+          container.innerHTML = "";
+          SESSION_ORDER.forEach(function (key) {
+            var meta = PANELS[key];
+            var open = isSessionOnCanvas(key);
+            var row = document.createElement("div");
+            row.className =
+              "sess-row" +
+              (open ? " open" : " off") +
+              (focusedSessionKey === key ? " focused" : "");
+            row.dataset.skey = key;
+            row.title = open
+              ? "已在画布（加粗） · 单击聚焦 / 按住随意拖到任何面板上下左右"
+              : "未上屏 · 单击打开 / 按住拖入画布任意位置";
+            row.innerHTML =
+              '<span class="s-dot ' +
+              meta.dot +
+              '"></span><span class="sess-name">' +
+              meta.label +
+              "</span>";
+            row.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+              startDirectoryRowAction(e, key);
+            });
+            container.appendChild(row);
+          });
+        }
+
+        function render() {
+          arena.innerHTML = "";
+          var colToneIdx = 0;
+          if (rootTree)
+            arena.appendChild(
+              buildDOM(rootTree, function () {
+                var t = "tone-" + (colToneIdx % 4);
+                colToneIdx++;
+                return t;
+              }),
+            );
+          floats.forEach(function (f) {
+            arena.appendChild(buildFloatDOM(f));
+          });
+          populateDirectoryList(arcList);
+        }
+
+        function buildPanelHeader(holder, isFloat) {
+          var head = document.createElement("header");
+          head.className = "pg-head";
+          var strip = document.createElement("div");
+          strip.className = "tab-strip";
+
+          holder.tabs.forEach(function (k) {
+            var item = PANELS[k];
+            var btn = document.createElement("button");
+            btn.className = "s-tab" + (holder.active === k ? " on" : "");
+            btn.title = item.label + "（点击切换 · 按住可任意合页/上下左右分屏/撕浮窗）";
+            if (item.icon) {
+              btn.innerHTML =
+                '<svg class="sf" style="width:11px;height:11px;opacity:0.75"><use href="#' +
+                item.icon +
+                '"/></svg><span class="s-name">' +
+                item.label +
+                "</span>";
+            } else {
+              btn.innerHTML =
+                '<span class="s-dot ' +
+                item.dot +
+                '"></span><span class="s-name">' +
+                item.label +
+                "</span>";
+            }
+            btn.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+              if (holder.active !== k) {
+                holder.active = k;
+                if (item.isSession) focusedSessionKey = k;
+                render();
+              } else if (item.isSession) {
+                setFocusedSession(k);
+              }
+              if (!PANELS[k].isDirectory) lastFocusedGroupId = holder.id;
+              beginDrag(e, k, holder.id, isFloat);
+            });
+            strip.appendChild(btn);
+          });
+          head.appendChild(strip);
+
+          var aux = document.createElement("div");
+          aux.className = "hover-aux";
+          var b1 = document.createElement("button");
+          b1.className = "aux-btn";
+          if (!isFloat) {
+            b1.title = "撕成独立悬浮窗";
+            b1.innerHTML = '<svg class="sf"><use href="#i-float"/></svg>';
+            b1.addEventListener("click", function (e) {
+              e.stopPropagation();
+              tearOffToFloat(holder.active);
+              render();
+            });
+            aux.appendChild(b1);
+            if (totalDockedTabs(rootTree) > 1 && holder.active !== "directory") {
+              var b2 = document.createElement("button");
+              b2.className = "aux-btn";
+              b2.title = "从画布收起（不删除）";
+              b2.innerHTML = '<svg class="sf"><use href="#i-x"/></svg>';
+              b2.addEventListener("click", function (e) {
+                e.stopPropagation();
+                removePanelEverywhere(holder.active);
+                render();
+              });
+              aux.appendChild(b2);
+            }
+          } else {
+            b1.title = "停靠回画布";
+            b1.innerHTML = '<svg class="sf"><use href="#i-dock"/></svg>';
+            b1.addEventListener("click", function (e) {
+              e.stopPropagation();
+              var key = holder.active;
+              removePanelEverywhere(key);
+              dockAtRootEdge(key, key === "directory" ? "root-left" : "root-right");
+              render();
+            });
+            aux.appendChild(b1);
+          }
+          head.appendChild(aux);
+          return head;
+        }
+
+        function buildDOM(node, nextTone) {
+          if (node.type === "group") {
+            var el = document.createElement("section");
+            var activeItem = PANELS[node.active];
+            el.className =
+              "panel-group " +
+              nextTone() +
+              (activeItem && activeItem.isSession && node.active === focusedSessionKey
+                ? " is-focused"
+                : "");
+            el.dataset.groupId = node.id;
+            el.dataset.tabCount = node.tabs.length > 1 ? "multi" : "single";
+            el.style.flex = "1 1 0%";
+
+            /* Hovering or clicking a session panel naturally highlights its row in Session Directory! */
+            el.addEventListener("pointerenter", function () {
+              if (PANELS[node.active] && PANELS[node.active].isSession)
+                setFocusedSession(node.active);
+            });
+            el.addEventListener("pointerdown", function (e) {
+              if (PANELS[node.active] && PANELS[node.active].isSession) {
+                setFocusedSession(node.active);
+                lastFocusedGroupId = node.id;
+              }
+              if (e.altKey) {
+                e.preventDefault();
+                beginDrag(e, node.active, node.id, false);
+              }
+            });
+
+            el.appendChild(buildPanelHeader(node, false));
+
+            var body = document.createElement("div");
+            body.className = "pg-body";
+            if (activeItem.isDirectory) {
+              var listWrap = document.createElement("div");
+              listWrap.className = "sess-list";
+              populateDirectoryList(listWrap);
+              body.appendChild(listWrap);
+            } else {
+              body.innerHTML = activeItem.html;
+            }
+            el.appendChild(body);
+            return el;
+          }
+
+          var box = document.createElement("div");
+          box.className = "split-box " + (node.dir === "row" ? "split-row" : "split-col");
+          var domA = buildDOM(node.a, nextTone);
+          var domB = buildDOM(node.b, nextTone);
+          domA.style.flex = node.ratio + " 1 0%";
+          domB.style.flex = 1 - node.ratio + " 1 0%";
+
+          var seam = document.createElement("div");
+          seam.className = "seam " + (node.dir === "row" ? "seam-row" : "seam-col");
+          seam.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            seam.classList.add("dragging");
+            var rect = box.getBoundingClientRect();
+            function mv(ev) {
+              var r =
+                node.dir === "row"
+                  ? (ev.clientX - rect.left) / Math.max(1, rect.width)
+                  : (ev.clientY - rect.top) / Math.max(1, rect.height);
+              node.ratio = Math.max(0.17, Math.min(0.83, r));
+              domA.style.flex = node.ratio + " 1 0%";
+              domB.style.flex = 1 - node.ratio + " 1 0%";
+            }
+            function up() {
+              seam.classList.remove("dragging");
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+
+          box.appendChild(domA);
+          box.appendChild(seam);
+          box.appendChild(domB);
+          return box;
+        }
+
+        function buildFloatDOM(f) {
+          var w = document.createElement("div");
+          w.className = "float-win";
+          w.dataset.tabCount = f.tabs.length > 1 ? "multi" : "single";
+          w.style.left = f.x + "px";
+          w.style.top = f.y + "px";
+          w.style.width = f.w + "px";
+          w.style.height = f.h + "px";
+          w.style.zIndex = f.z;
+          w.addEventListener("pointerenter", function () {
+            if (PANELS[f.active] && PANELS[f.active].isSession) setFocusedSession(f.active);
+          });
+          w.addEventListener("pointerdown", function (e) {
+            f.z = ++zSeed;
+            w.style.zIndex = f.z;
+            if (PANELS[f.active] && PANELS[f.active].isSession) setFocusedSession(f.active);
+            if (e.altKey) {
+              e.preventDefault();
+              beginDrag(e, f.active, f.id, true);
+              return;
+            }
+            if (
+              e.target.closest(".s-tab") ||
+              e.target.closest(".hover-aux") ||
+              e.target.closest(".float-resize") ||
+              e.target.closest(".sess-row")
+            )
+              return;
+            var sx = e.clientX - f.x,
+              sy = e.clientY - f.y;
+            function mv(ev) {
+              f.x = Math.max(4, Math.min(arena.clientWidth - f.w - 4, ev.clientX - sx));
+              f.y = Math.max(4, Math.min(arena.clientHeight - f.h - 4, ev.clientY - sy));
+              w.style.left = f.x + "px";
+              w.style.top = f.y + "px";
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+
+          w.appendChild(buildPanelHeader(f, true));
+          var body = document.createElement("div");
+          body.className = "pg-body";
+          if (PANELS[f.active].isDirectory) {
+            var lw = document.createElement("div");
+            lw.className = "sess-list";
+            populateDirectoryList(lw);
+            body.appendChild(lw);
+          } else {
+            body.innerHTML = PANELS[f.active].html;
+          }
+          w.appendChild(body);
+
+          var rz = document.createElement("svg");
+          rz.className = "float-resize";
+          rz.setAttribute("viewBox", "0 0 12 12");
+          rz.innerHTML =
+            '<line x1="10" y1="3" x2="3" y2="10" stroke="currentColor" stroke-width="1.4"/><line x1="10" y1="7" x2="7" y2="10" stroke="currentColor" stroke-width="1.4"/>';
+          rz.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var sw = f.w,
+              sh = f.h,
+              sx = e.clientX,
+              sy = e.clientY;
+            function mv(ev) {
+              f.w = Math.max(180, Math.min(arena.clientWidth - f.x, sw + ev.clientX - sx));
+              f.h = Math.max(120, Math.min(arena.clientHeight - f.y, sh + ev.clientY - sy));
+              w.style.width = f.w + "px";
+              w.style.height = f.h + "px";
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+          w.appendChild(rz);
+          return w;
+        }
+
+        /* Unified Magnetic Drop Engine: EVERY panel (including Session Directory!) accepts top/bottom/left/right/center drops! */
+        function beginDrag(startEv, key, sourceId, fromFloat) {
+          startEv.preventDefault();
+          var sx = startEv.clientX,
+            sy = startEv.clientY;
+          var active = false,
+            ghost = null,
+            ind = null,
+            dropPlan = null;
+
+          function clearInd() {
+            if (ind && ind.parentNode) ind.parentNode.removeChild(ind);
+            ind = null;
+            floatPill.classList.remove("float-armed");
+          }
+
+          function onMove(ev) {
+            if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) {
+              if (!fromFloat && sourceId && totalDockedTabs(rootTree) <= 1) return;
+              active = true;
+              winMain.classList.add("breathing-open");
+              dragActive = true;
+              ghost = document.createElement("div");
+              ghost.className = "tear-ghost";
+              var p = PANELS[key];
+              ghost.innerHTML =
+                (p.dot ? '<span class="s-dot ' + p.dot + '"></span>' : "") +
+                "<span>" +
+                p.label +
+                "</span>";
+              document.body.appendChild(ghost);
+            }
+            if (!active) return;
+            ghost.style.left = ev.clientX + 12 + "px";
+            ghost.style.top = ev.clientY + 10 + "px";
+
+            var pillRect = floatPill.getBoundingClientRect();
+            if (ev.clientY <= pillRect.bottom + 4) {
+              clearInd();
+              floatPill.classList.add("float-armed");
+              dropPlan = { kind: "float" };
+              return;
+            }
+
+            var aRect = arena.getBoundingClientRect();
+            if (
+              ev.clientX < aRect.left ||
+              ev.clientX > aRect.right ||
+              ev.clientY < aRect.top ||
+              ev.clientY > aRect.bottom
+            ) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            var EDGE_BAND = 14;
+            var rootZone = null;
+            if (ev.clientY - aRect.top < EDGE_BAND) rootZone = "root-top";
+            else if (aRect.bottom - ev.clientY < EDGE_BAND) rootZone = "root-bottom";
+            else if (ev.clientX - aRect.left < EDGE_BAND) rootZone = "root-left";
+            else if (aRect.right - ev.clientX < EDGE_BAND) rootZone = "root-right";
+
+            if (rootZone) {
+              clearInd();
+              ind = document.createElement("div");
+              ind.className = "drop-ind";
+              var rCfg = {
+                "root-top": {
+                  top: "4px",
+                  left: "4px",
+                  right: "4px",
+                  height: "24%",
+                  text: "⤒ 全窗顶栏 100% 通宽",
+                },
+                "root-bottom": {
+                  bottom: "4px",
+                  left: "4px",
+                  right: "4px",
+                  height: "24%",
+                  text: "⤓ 全窗底栏 100% 通宽 (含目录下方)",
+                },
+                "root-left": {
+                  top: "4px",
+                  bottom: "4px",
+                  left: "4px",
+                  width: "23%",
+                  text: "← 最左全高列",
+                },
+                "root-right": {
+                  top: "4px",
+                  bottom: "4px",
+                  right: "4px",
+                  width: "23%",
+                  text: "最右全高列 →",
+                },
+              }[rootZone];
+              Object.assign(ind.style, rCfg);
+              ind.textContent = rCfg.text;
+              arena.appendChild(ind);
+              dropPlan = { kind: "root", edge: rootZone };
+              return;
+            }
+
+            var hit = document.elementFromPoint(ev.clientX, ev.clientY);
+            var pg = hit && hit.closest ? hit.closest(".panel-group") : null;
+            if (!pg) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            var gid = pg.dataset.groupId;
+            var gRect = pg.getBoundingClientRect();
+            var rx = (ev.clientX - gRect.left) / Math.max(1, gRect.width);
+            var ry = (ev.clientY - gRect.top) / Math.max(1, gRect.height);
+            var m = Math.min(rx, 1 - rx, ry, 1 - ry);
+            var zone =
+              m > 0.25
+                ? "center"
+                : m === rx
+                  ? "left"
+                  : m === 1 - rx
+                    ? "right"
+                    : m === ry
+                      ? "top"
+                      : "bottom";
+
+            if (
+              !fromFloat &&
+              sourceId &&
+              gid === sourceId &&
+              (pg.querySelectorAll(".s-tab").length <= 1 || zone === "center")
+            ) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            clearInd();
+            ind = document.createElement("div");
+            ind.className = "drop-ind";
+            var pCfg = {
+              left: { top: "5px", bottom: "5px", left: "5px", width: "46%", text: "← 拆为左列" },
+              right: { top: "5px", bottom: "5px", right: "5px", width: "46%", text: "拆为右列 →" },
+              top: { top: "5px", left: "5px", right: "5px", height: "46%", text: "↑ 置于上方分屏" },
+              bottom: {
+                bottom: "5px",
+                left: "5px",
+                right: "5px",
+                height: "46%",
+                text: "↓ 置于下方分屏",
+              },
+              center: {
+                top: "5px",
+                bottom: "5px",
+                left: "5px",
+                right: "5px",
+                text: "⊕ 合页叠入此处",
+              },
+            }[zone];
+            Object.assign(ind.style, pCfg);
+            ind.textContent = pCfg.text;
+            pg.appendChild(ind);
+            dropPlan = { kind: "group", targetId: gid, zone: zone };
+          }
+
+          function onUp() {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+            clearInd();
+            winMain.classList.remove("breathing-open");
+            dragActive = false;
+            if (stage.classList.contains("drawer")) stage.classList.remove("drawer-open");
+            if (!active || !dropPlan) return;
+            if (PANELS[key] && PANELS[key].isSession) focusedSessionKey = key;
+            if (dropPlan.kind === "float") {
+              tearOffToFloat(key);
+            } else if (dropPlan.kind === "root") {
+              removePanelEverywhere(key);
+              dockAtRootEdge(key, dropPlan.edge);
+            } else if (dropPlan.kind === "group") {
+              removePanelEverywhere(key);
+              rootTree = insertIntoGroup(rootTree, dropPlan.targetId, key, dropPlan.zone);
+            }
+            render();
+          }
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        }
+
+        function startDirectoryRowAction(e, key) {
+          if (e.button !== undefined && e.button !== 0) return;
+          var sx = e.clientX,
+            sy = e.clientY,
+            moved = false;
+          function onMove(ev) {
+            if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) {
+              moved = true;
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              var existingGroup = findGroupByTab(key, rootTree);
+              var existingFloat = findFloatByTab(key);
+              beginDrag(ev, key, existingGroup ? existingGroup.id : null, !!existingFloat);
+            }
+          }
+          function onUp() {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (!moved) {
+              focusedSessionKey = key;
+              var g = findGroupByTab(key, rootTree);
+              var fl = findFloatByTab(key);
+              if (g) {
+                g.active = key;
+                lastFocusedGroupId = g.id;
+              } else if (fl) {
+                fl.active = key;
+                fl.z = ++zSeed;
+              } else {
+                /* Open in last focused non-directory session column */
+                var targetG =
+                  (lastFocusedGroupId && findGroupById(lastFocusedGroupId, rootTree)) ||
+                  findGroupByTab("s1", rootTree) ||
+                  findGroupByTab("s3", rootTree);
+                if (targetG) {
+                  rootTree = insertIntoGroup(rootTree, targetG.id, key, "center");
+                } else {
+                  dockAtRootEdge(key, "root-right");
+                }
+              }
+              render();
+            }
+          }
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        }
+
+        /* Arc floating drawer hover handlers */
+        function openDrawer() {
+          clearTimeout(drawerTimer);
+          stage.classList.add("drawer-open");
+        }
+        function closeDrawerSoon() {
+          clearTimeout(drawerTimer);
+          drawerTimer = setTimeout(function () {
+            if (!dragActive) stage.classList.remove("drawer-open");
+          }, 240);
+        }
+        trig.addEventListener("mouseenter", openDrawer);
+        trig.addEventListener("mouseleave", closeDrawerSoon);
+        trig.addEventListener("click", function () {
+          stage.classList.toggle("drawer-open");
+        });
+        arcDrawer.addEventListener("mouseenter", openDrawer);
+        arcDrawer.addEventListener("mouseleave", closeDrawerSoon);
+
+        document.querySelectorAll("[data-preset]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            document.querySelectorAll("[data-preset]").forEach(function (x) {
+              x.classList.toggle("on", x === b);
+            });
+            PRESETS[b.dataset.preset]();
+            render();
+          });
+        });
+        document.querySelectorAll("[data-theme]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            document.querySelectorAll("[data-theme]").forEach(function (x) {
+              x.classList.toggle("on", x === b);
+            });
+            stage.classList.toggle("theme-dark", b.dataset.theme === "dark");
+          });
+        });
+
+        PRESETS.underdir();
+        render();
+      })();
+    </script>
+  </body>
+</html>

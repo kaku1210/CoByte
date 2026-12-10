@@ -1,0 +1,3328 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CoByte V2 · 第一版全控件解剖展厅</title>
+    <style>
+      /* ============ 宿主容器契约：root 无背景/无边框/无边距；顶栏芯片仅用宿主 :root 变量 ============ */
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+      .root {
+        max-width: 728px;
+        margin: 0 auto;
+        font-family:
+          -apple-system, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, Roboto,
+          "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+
+      /* 顶部控制芯片（宿主变量） */
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 4px 2px 4px;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .c-grp {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+      }
+      .c-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 2px 4px;
+      }
+      .chip {
+        font: 600 11.5px/1 inherit;
+        font-family: inherit;
+        color: var(--muted-foreground, #9ca3af);
+        background: var(--secondary, rgba(128, 128, 140, 0.14));
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.22));
+        border-radius: 999px;
+        padding: 5.5px 11px;
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          border-color 0.15s,
+          color 0.15s;
+      }
+      .chip:hover {
+        border-color: var(--primary, #3b82f6);
+        color: var(--foreground, #e5e7eb);
+      }
+      .chip.on {
+        background: var(--primary, #2563eb);
+        border-color: var(--primary, #2563eb);
+        color: var(--primary-foreground, #ffffff);
+      }
+      .title-line {
+        font-size: 11px;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 2px 4px 6px;
+      }
+
+      /* ============ 舞台：材质引擎（1 浅 + 3 深，Token 全部取自定稿规范 §2.3） ============ */
+      .stage {
+        position: relative;
+        width: 100%;
+        margin: 2px auto 6px;
+        border-radius: 20px;
+        overflow: hidden;
+        padding: 12px;
+      }
+      .stage::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .stage::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: var(--grain-op, 0.04);
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+        mix-blend-mode: overlay;
+      }
+      .stage > * {
+        position: relative;
+        z-index: 1;
+      }
+
+      .stage[data-mat="daylight-ice"] {
+        --ink: #161b26;
+        --ink-2: rgba(22, 27, 38, 0.64);
+        --ink-3: rgba(22, 27, 38, 0.38);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --ok: #16a34a;
+        --think: #3b82f6;
+        --frame-bg: rgba(255, 255, 255, 0.36);
+        --frame-glow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.94), inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+          0 24px 55px rgba(35, 48, 85, 0.22);
+        --win-main-bg: #ffffff;
+        --glass-bg: rgba(255, 255, 255, 0.92);
+        --glass-glow: inset 0 1px 1px #ffffff, 0 18px 42px rgba(22, 34, 68, 0.24);
+        --panel-sheen: inset 0 1.2px 0 rgba(255, 255, 255, 0.96);
+        --pill-glass: rgba(255, 255, 255, 0.58);
+        --hint-glass: rgba(255, 255, 255, 0.5);
+        --row-hover: rgba(22, 27, 38, 0.042);
+        --tab-strip-bg: rgba(22, 27, 38, 0.048);
+        --tab-off: rgba(22, 27, 38, 0.45);
+        --pill-on: #ffffff;
+        --pill-on-ink: #161b26;
+        --pill-on-glow: 0 2px 6px rgba(25, 42, 85, 0.13), inset 0 1px 0 #ffffff;
+        --ask-bg: rgba(37, 99, 235, 0.085);
+        --ask-ink: #1e3a8a;
+        --code-bg: rgba(22, 27, 38, 0.044);
+        --composer-bg: rgba(22, 27, 38, 0.042);
+        --code-ok: #15803d;
+        --code-bad: #be123c;
+        --seam-glow: rgba(37, 99, 235, 0.65);
+        --dot-idle: rgba(22, 27, 38, 0.28);
+        --aux-line: 0 0 0 0.5px rgba(22, 27, 38, 0.08);
+        --warn: #b45309;
+        --warn-soft: rgba(180, 83, 9, 0.1);
+        --warn-line: rgba(180, 83, 9, 0.25);
+        --t0: #ffffff;
+        --t1: #f1f5fc;
+        --t2: #f7f9fe;
+        --t3: #ebf1fa;
+        --grain-op: 0.03;
+      }
+      .stage[data-mat="daylight-ice"]::before {
+        background:
+          radial-gradient(150px 150px at 12% 16%, rgba(255, 130, 82, 0.55), transparent 70%),
+          radial-gradient(190px 190px at 88% 10%, rgba(66, 148, 255, 0.5), transparent 70%),
+          radial-gradient(170px 170px at 84% 88%, rgba(160, 114, 255, 0.42), transparent 70%),
+          radial-gradient(150px 150px at 12% 90%, rgba(40, 210, 170, 0.45), transparent 70%),
+          linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+      }
+
+      .stage[data-mat="obsidian-aurora"] {
+        --ink: #eef2fb;
+        --ink-2: rgba(238, 242, 251, 0.68);
+        --ink-3: rgba(238, 242, 251, 0.4);
+        --accent: #7fb4ff;
+        --accent-soft: rgba(127, 180, 255, 0.14);
+        --ok: #3fd98a;
+        --think: #6ea8ff;
+        --frame-bg: rgba(7, 10, 18, 0.56);
+        --frame-glow:
+          inset 1.5px 2px 2px rgba(255, 255, 255, 0.22),
+          inset -1.5px -1.5px 2px rgba(255, 255, 255, 0.05),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.06), 0 30px 70px rgba(0, 0, 0, 0.55);
+        --win-main-bg: rgba(9, 12, 20, 0.72);
+        --glass-bg: rgba(12, 16, 26, 0.86);
+        --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.16), 0 20px 44px rgba(0, 0, 0, 0.55);
+        --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+        --pill-glass: rgba(255, 255, 255, 0.09);
+        --hint-glass: rgba(255, 255, 255, 0.06);
+        --row-hover: rgba(255, 255, 255, 0.055);
+        --tab-strip-bg: rgba(255, 255, 255, 0.05);
+        --tab-off: rgba(238, 242, 251, 0.42);
+        --pill-on: rgba(255, 255, 255, 0.1);
+        --pill-on-ink: #f4f7ff;
+        --pill-on-glow: 0 3px 9px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+        --ask-bg: rgba(127, 180, 255, 0.13);
+        --ask-ink: #aecdff;
+        --code-bg: rgba(255, 255, 255, 0.045);
+        --composer-bg: rgba(255, 255, 255, 0.05);
+        --code-ok: #4ade80;
+        --code-bad: #fb7185;
+        --seam-glow: rgba(127, 180, 255, 0.75);
+        --dot-idle: rgba(238, 242, 251, 0.25);
+        --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+        --warn: #ffb06b;
+        --warn-soft: rgba(255, 176, 107, 0.13);
+        --warn-line: rgba(255, 176, 107, 0.3);
+        --t0: rgba(16, 20, 30, 0.92);
+        --t1: rgba(13, 17, 27, 0.89);
+        --t2: rgba(20, 25, 38, 0.92);
+        --t3: rgba(11, 14, 22, 0.93);
+        --grain-op: 0.05;
+      }
+      .stage[data-mat="obsidian-aurora"]::before {
+        background:
+          radial-gradient(200px 200px at 15% 12%, rgba(0, 229, 182, 0.2), transparent 70%),
+          radial-gradient(230px 230px at 88% 14%, rgba(86, 130, 255, 0.22), transparent 72%),
+          radial-gradient(210px 210px at 86% 86%, rgba(168, 122, 255, 0.18), transparent 72%),
+          radial-gradient(180px 180px at 10% 90%, rgba(255, 176, 107, 0.12), transparent 70%),
+          linear-gradient(148deg, #0a0f1d 0%, #0d1528 38%, #0a1a24 70%, #140f2e 100%);
+        box-shadow: inset 0 0 90px rgba(110, 168, 255, 0.05);
+      }
+
+      .stage[data-mat="titanium-obsidian"] {
+        --ink: #e7e9ee;
+        --ink-2: rgba(231, 233, 238, 0.66);
+        --ink-3: rgba(231, 233, 238, 0.38);
+        --accent: #8fa7e8;
+        --accent-soft: rgba(143, 167, 232, 0.12);
+        --ok: #59c98d;
+        --think: #8fa7e8;
+        --frame-bg: rgba(11, 12, 16, 0.62);
+        --frame-glow:
+          inset 0 1px 1px rgba(255, 255, 255, 0.15), inset 0 -1px 1px rgba(255, 255, 255, 0.045),
+          0 26px 62px rgba(0, 0, 0, 0.62);
+        --win-main-bg: rgba(10, 11, 14, 0.78);
+        --glass-bg: rgba(12, 13, 17, 0.9);
+        --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.13), 0 20px 44px rgba(0, 0, 0, 0.55);
+        --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+        --pill-glass: rgba(255, 255, 255, 0.08);
+        --hint-glass: rgba(255, 255, 255, 0.05);
+        --row-hover: rgba(255, 255, 255, 0.045);
+        --tab-strip-bg: rgba(255, 255, 255, 0.045);
+        --tab-off: rgba(231, 233, 238, 0.4);
+        --pill-on: rgba(255, 255, 255, 0.09);
+        --pill-on-ink: #eef0f4;
+        --pill-on-glow: 0 3px 8px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+        --ask-bg: rgba(143, 167, 232, 0.11);
+        --ask-ink: #b9c8ef;
+        --code-bg: rgba(255, 255, 255, 0.038);
+        --composer-bg: rgba(255, 255, 255, 0.045);
+        --code-ok: #5bd88f;
+        --code-bad: #f27d94;
+        --seam-glow: rgba(143, 167, 232, 0.7);
+        --dot-idle: rgba(231, 233, 238, 0.24);
+        --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+        --warn: #f0b27e;
+        --warn-soft: rgba(240, 178, 126, 0.11);
+        --warn-line: rgba(240, 178, 126, 0.26);
+        --t0: #141519;
+        --t1: #101115;
+        --t2: #181a20;
+        --t3: #0c0d10;
+        --grain-op: 0.04;
+      }
+      .stage[data-mat="titanium-obsidian"]::before {
+        background:
+          radial-gradient(240px 240px at 85% 10%, rgba(143, 167, 232, 0.1), transparent 70%),
+          linear-gradient(180deg, #0b0c0f 0%, #07080a 100%);
+      }
+
+      .stage[data-mat="nebula-translucent"] {
+        --ink: #eef1fc;
+        --ink-2: rgba(238, 241, 252, 0.68);
+        --ink-3: rgba(238, 241, 252, 0.4);
+        --accent: #8f7bff;
+        --accent-soft: rgba(143, 123, 255, 0.15);
+        --ok: #39d98a;
+        --think: #8f7bff;
+        --frame-bg: rgba(10, 13, 24, 0.42);
+        --frame-glow:
+          inset 1px 1.5px 1px rgba(255, 255, 255, 0.18),
+          inset -1px -1.5px 2px rgba(255, 255, 255, 0.05), 0 28px 66px rgba(2, 4, 12, 0.6);
+        --win-main-bg: rgba(10, 13, 23, 0.38);
+        --glass-bg: rgba(13, 17, 30, 0.74);
+        --glass-glow: inset 0 1px 1px rgba(255, 255, 255, 0.14), 0 22px 46px rgba(0, 0, 0, 0.5);
+        --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        --pill-glass: rgba(255, 255, 255, 0.085);
+        --hint-glass: rgba(255, 255, 255, 0.05);
+        --row-hover: rgba(255, 255, 255, 0.06);
+        --tab-strip-bg: rgba(255, 255, 255, 0.05);
+        --tab-off: rgba(238, 241, 252, 0.44);
+        --pill-on: rgba(255, 255, 255, 0.12);
+        --pill-on-ink: #f6f8ff;
+        --pill-on-glow: 0 4px 10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        --ask-bg: rgba(143, 123, 255, 0.15);
+        --ask-ink: #cfc6ff;
+        --code-bg: rgba(255, 255, 255, 0.05);
+        --composer-bg: rgba(255, 255, 255, 0.055);
+        --code-ok: #43e08a;
+        --code-bad: #ff8ba0;
+        --seam-glow: rgba(143, 123, 255, 0.8);
+        --dot-idle: rgba(238, 241, 252, 0.25);
+        --aux-line: 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+        --warn: #ffb489;
+        --warn-soft: rgba(255, 180, 137, 0.13);
+        --warn-line: rgba(255, 180, 137, 0.3);
+        --t0: rgba(14, 18, 31, 0.78);
+        --t1: rgba(11, 14, 25, 0.72);
+        --t2: rgba(21, 26, 44, 0.64);
+        --t3: rgba(8, 11, 20, 0.8);
+        --grain-op: 0.05;
+      }
+      .stage[data-mat="nebula-translucent"]::before {
+        background:
+          radial-gradient(260px 260px at 20% 10%, rgba(143, 123, 255, 0.3), transparent 70%),
+          radial-gradient(240px 240px at 85% 18%, rgba(86, 130, 255, 0.26), transparent 72%),
+          radial-gradient(260px 260px at 80% 88%, rgba(0, 229, 182, 0.22), transparent 72%),
+          radial-gradient(220px 220px at 8% 82%, rgba(255, 90, 170, 0.16), transparent 70%),
+          linear-gradient(148deg, #0b0f22 0%, #101a3c 45%, #1b1040 100%);
+      }
+
+      /* ============ 窗口外框 + 内部画布（同心圆曲率 18 → 14） ============ */
+      .win {
+        border-radius: 18px;
+        background: var(--frame-bg);
+        box-shadow: var(--frame-glow);
+        backdrop-filter: blur(24px) saturate(170%);
+        padding: 8px;
+      }
+      .win-in {
+        border-radius: 14px;
+        background: var(--win-main-bg);
+        overflow: hidden;
+      }
+
+      /* ============ 顶栏玻璃胶囊带 ============ */
+      .topbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 10px;
+        color: var(--ink-2);
+      }
+      .tb-ctrl {
+        display: flex;
+        gap: 4px;
+        padding-right: 6px;
+      }
+      .tb-ctrl i {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--dot-idle);
+        display: block;
+      }
+      .tb-ctrl i:first-child {
+        box-shadow: inset 0 0 0 0.5px var(--ink-3);
+      }
+      .tb-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 500 11px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 5px 10px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .tb-pill:hover {
+        color: var(--ink);
+      }
+      .tb-pill span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tb-pill i[data-ic] {
+        font-size: 11px;
+      }
+      .tb-spacer {
+        flex: 1;
+      }
+      .tb-dot {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font: 500 10.5px/1 inherit;
+        color: var(--warn);
+        background: var(--warn-soft);
+        box-shadow: 0 0 0 0.5px var(--warn-line);
+        border-radius: 999px;
+        padding: 4px 8px;
+        white-space: nowrap;
+      }
+      .tb-dot i {
+        font-size: 10px;
+      }
+
+      /* ============ 28px 琥珀审批窄缎带（严格限死在触发审批的当前会话列内，绝不通栏打断左侧目录或其他列） ============ */
+      .ribbon {
+        height: 28px;
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 12px;
+        font: 500 10.5px/1 inherit;
+        color: var(--warn);
+        background: var(--warn-soft);
+        box-shadow: inset 0 -0.5px 0 var(--warn-line);
+        overflow: hidden;
+        transition:
+          height 0.28s ease,
+          opacity 0.24s ease;
+      }
+      .ribbon.gone {
+        height: 0;
+        opacity: 0;
+        box-shadow: none;
+      }
+      .ribbon .rb-name {
+        color: var(--ink);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .ribbon .rb-desc {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .rb-ring {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex: none;
+      }
+      .rb-t {
+        font-variant-numeric: tabular-nums;
+        opacity: 0.9;
+      }
+      .rb-sp {
+        flex: 1;
+      }
+      .rb-btn {
+        font: 600 10px/1 inherit;
+        font-family: inherit;
+        border-radius: 999px;
+        padding: 3.5px 9px;
+        cursor: pointer;
+        flex: none;
+      }
+      .rb-approve {
+        color: #fff;
+        background: var(--warn);
+        border: none;
+      }
+      .stage:not([data-mat="daylight-ice"]) .rb-approve {
+        color: #161006;
+      }
+      .rb-reject {
+        background: none;
+        color: var(--ink-2);
+        box-shadow: 0 0 0 0.5px var(--warn-line);
+        border: none;
+      }
+
+      /* ============ 主分屏区（0 缝隙 0 实线，仅色温阶差分界；grid 确定性布局） ============ */
+      .main {
+        display: grid;
+        grid-template-columns: 26% 1fr;
+        gap: 0;
+        height: 540px;
+      }
+      .col-left {
+        min-width: 0;
+        min-height: 0;
+        display: grid;
+        grid-template-rows: 61fr 39fr;
+        gap: 0;
+      }
+      .panel {
+        border-radius: 0;
+        color: var(--ink);
+        font-size: 11.5px;
+        min-width: 0;
+        overflow: hidden;
+      }
+      .panel.dir {
+        background: var(--t1);
+        min-height: 0;
+        overflow: auto;
+      }
+      .panel.term {
+        background: var(--t2);
+        min-height: 0;
+        overflow: auto;
+      }
+      .scene.s2 .col-left {
+        grid-template-rows: 1fr;
+      }
+      .panel.sess {
+        background: var(--t0);
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+      }
+
+      /* 会话目录（零徽章） */
+      .dir {
+        display: flex;
+        flex-direction: column;
+        padding: 9px 8px 6px;
+      }
+      .dir-head {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        margin-bottom: 7px;
+      }
+      .dsearch {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        padding: 5px 8px;
+        color: var(--ink-3);
+      }
+      .dsearch input {
+        border: none;
+        background: none;
+        outline: none;
+        font: 11px inherit;
+        font-family: inherit;
+        color: var(--ink);
+        width: 100%;
+      }
+      .dsearch input::placeholder {
+        color: var(--ink-3);
+      }
+      .dfilter {
+        width: 22px;
+        height: 22px;
+        display: grid;
+        place-items: center;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        color: var(--ink-3);
+        cursor: pointer;
+      }
+      .proj-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 10.5px/1 inherit;
+        color: var(--ink-2);
+        padding: 6px 5px 3px;
+        cursor: context-menu;
+      }
+      .proj-row .padd {
+        margin-left: auto;
+        width: 15px;
+        height: 15px;
+        display: grid;
+        place-items: center;
+        border-radius: 5px;
+        color: var(--ink-3);
+        opacity: 0;
+        transition: opacity 0.14s;
+      }
+      .proj-row:hover .padd {
+        opacity: 1;
+      }
+      .proj-row i[data-ic] {
+        font-size: 11px;
+      }
+      .sess-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4.5px 5px;
+        border-radius: 6px;
+        cursor: pointer;
+        color: var(--ink-3);
+        font-weight: 440;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sess-row.open {
+        color: var(--ink);
+        font-weight: 650;
+      }
+      .sess-row.focused {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 680;
+      }
+      .dot {
+        width: 5.5px;
+        height: 5.5px;
+        border-radius: 50%;
+        flex: none;
+      }
+      .dot.run {
+        background: var(--ok);
+        box-shadow: 0 0 5px var(--ok);
+      }
+      .dot.think {
+        background: var(--think);
+        box-shadow: 0 0 5px var(--think);
+      }
+      .dot.approval {
+        background: var(--warn);
+        box-shadow: 0 0 5px var(--warn);
+      }
+      .dot.idle {
+        background: var(--dot-idle);
+        opacity: 0.45;
+      }
+      .arch {
+        margin-top: auto;
+        padding: 7px 5px 0;
+        border-top: 0.5px solid var(--hint-glass);
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--ink-3);
+        font-size: 10.5px;
+        cursor: pointer;
+      }
+      .arch i {
+        font-size: 11px;
+      }
+      .arch .chev {
+        margin-left: auto;
+        font-size: 9px;
+      }
+      .sess-row:hover {
+        background: var(--row-hover);
+      }
+
+      /* 终端 */
+      .term {
+        display: flex;
+        flex-direction: column;
+        padding: 8px 10px;
+      }
+      .term-head {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--ink-3);
+        font-size: 10px;
+        margin-bottom: 5px;
+      }
+      .term-head i {
+        font-size: 11px;
+      }
+      .term-body {
+        font:
+          10.5px/1.75 ui-monospace,
+          "Cascadia Mono",
+          "SF Mono",
+          Consolas,
+          monospace;
+        color: var(--ink-2);
+        white-space: pre-wrap;
+        overflow: hidden;
+      }
+      .term-body .ok {
+        color: var(--code-ok);
+      }
+      .term-body .pmt {
+        color: var(--ink-3);
+      }
+      .term-caret {
+        display: inline-block;
+        width: 6px;
+        height: 11px;
+        background: var(--accent);
+        vertical-align: -2px;
+        animation: blink 1.1s steps(1) infinite;
+      }
+      @keyframes blink {
+        50% {
+          opacity: 0;
+        }
+      }
+
+      /* 会话面板头（严禁通宽灰底标签槽：单会话无框直印纸面，>=2 会话左上角智能凝聚紧凑胶囊轨） */
+      .sess-head {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 12px 4px;
+        position: relative;
+        min-width: 0;
+      }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 5.5px;
+        font-weight: 650;
+        font-size: 11.5px;
+        color: var(--ink);
+        white-space: nowrap;
+      }
+      .tabstrip {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px;
+        background: var(--tab-strip-bg);
+        border-radius: 999px;
+        max-width: 58%;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .tabstrip::-webkit-scrollbar {
+        display: none;
+      }
+      .tabstrip .ts {
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+        font: 550 10.5px/1 inherit;
+        color: var(--tab-off);
+        border-radius: 999px;
+        padding: 3.5px 8.5px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .tabstrip .ts.on {
+        background: var(--pill-on);
+        box-shadow: var(--pill-on-glow);
+        color: var(--pill-on-ink);
+        font-weight: 650;
+      }
+      .tabstrip .ts .dot {
+        width: 5px;
+        height: 5px;
+      }
+      .micro {
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+        font: 500 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 3.5px 8.5px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .micro:hover {
+        color: var(--ink);
+      }
+      .micro i {
+        font-size: 10px;
+      }
+      .micro .ck {
+        color: var(--code-ok);
+      }
+      .hov-aux {
+        margin-left: auto;
+        display: flex;
+        gap: 3px;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.14s;
+      }
+      .sess:hover .hov-aux {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .hov-aux button {
+        width: 21px;
+        height: 21px;
+        display: grid;
+        place-items: center;
+        background: var(--glass-bg);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        color: var(--ink-2);
+        cursor: pointer;
+        padding: 0;
+      }
+      .hov-aux button:hover {
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .hov-aux button i {
+        font-size: 10.5px;
+      }
+      .tag-hint {
+        font-size: 9.5px;
+        color: var(--ink-3);
+        padding: 0 12px 4px;
+        letter-spacing: 0.02em;
+      }
+
+      /* 纸面消息流（杂志直排 · 无卡片） */
+      .flow {
+        flex: 1;
+        overflow: auto;
+        padding: 2px 14px 8px;
+        scrollbar-width: thin;
+        min-height: 0;
+      }
+      .msg {
+        margin: 9px 0;
+      }
+      .msg.ask {
+        display: inline-block;
+        background: var(--ask-bg);
+        color: var(--ask-ink);
+        border-radius: 10px;
+        padding: 7px 12px;
+        font-size: 11.5px;
+        font-weight: 500;
+      }
+      .msg.ai {
+        color: var(--ink);
+        line-height: 1.65;
+        font-size: 11.5px;
+      }
+      .msg.ai code {
+        font:
+          10.5px ui-monospace,
+          Consolas,
+          monospace;
+        background: var(--code-bg);
+        box-shadow: var(--aux-line);
+        border-radius: 4px;
+        padding: 1px 4px;
+      }
+      .tool-line {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        margin: 7px 0;
+        color: var(--ink-3);
+        font-size: 10px;
+      }
+      .tool-line i {
+        font-size: 10px;
+      }
+      .tool-line .ck {
+        color: var(--code-ok);
+      }
+      .codebox {
+        background: var(--code-bg);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font:
+          10.5px/1.7 ui-monospace,
+          Consolas,
+          monospace;
+        color: var(--ink-2);
+        margin: 7px 0;
+        overflow-x: auto;
+        white-space: pre;
+      }
+      .codebox .k {
+        color: var(--accent);
+      }
+      .codebox .c {
+        color: var(--ink-3);
+      }
+      .codebox .g {
+        color: var(--code-ok);
+      }
+      .subgrp {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 10px;
+        color: var(--ink-3);
+        margin: 9px 0;
+        cursor: pointer;
+      }
+      .subgrp i {
+        font-size: 10.5px;
+      }
+      .sel-hint {
+        font-size: 9.5px;
+        color: var(--ink-3);
+        border-left: 2px solid var(--seam-glow);
+        padding: 3px 8px;
+        margin: 8px 0;
+      }
+
+      /* 队列胶囊 + Slim Composer */
+      .queue {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0 14px 6px;
+      }
+      .q-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 500 10px/1 inherit;
+        color: var(--ink-2);
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 999px;
+        padding: 4px 9px;
+        cursor: pointer;
+        position: relative;
+      }
+      .q-pill i {
+        font-size: 10px;
+      }
+      .q-menu {
+        position: absolute;
+        bottom: 22px;
+        left: 0;
+        display: none;
+        gap: 4px;
+        flex-direction: column;
+        background: var(--glass-bg);
+        box-shadow: var(--glass-glow);
+        backdrop-filter: blur(24px) saturate(180%);
+        border-radius: 9px;
+        padding: 5px;
+        min-width: 104px;
+        z-index: 5;
+      }
+      .q-pill:hover .q-menu {
+        display: flex;
+      }
+      .q-menu span {
+        font-size: 10px;
+        color: var(--ink-2);
+        padding: 4px 8px;
+        border-radius: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .q-menu span:hover {
+        background: var(--row-hover);
+        color: var(--ink);
+      }
+      .composer {
+        margin: 0 12px 12px;
+        background: var(--composer-bg);
+        box-shadow: var(--aux-line);
+        border-radius: 12px;
+        padding: 9px 11px 8px;
+      }
+      .c-input {
+        font-size: 11.5px;
+        color: var(--ink-2);
+        min-height: 15px;
+        margin-bottom: 7px;
+      }
+      .c-input .ph {
+        color: var(--ink-3);
+      }
+      .caret {
+        display: inline-block;
+        width: 1.5px;
+        height: 11px;
+        background: var(--accent);
+        vertical-align: -1.5px;
+        margin-left: 2px;
+        animation: blink 1.1s steps(1) infinite;
+      }
+      .c-bar {
+        display: flex;
+        align-items: center;
+        gap: 3.5px;
+        flex-wrap: wrap;
+      }
+      .c-tool {
+        width: 20px;
+        height: 20px;
+        display: grid;
+        place-items: center;
+        background: none;
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 6px;
+        color: var(--ink-3);
+        cursor: pointer;
+        font: 600 10.5px/1 inherit;
+        padding: 0;
+        flex: none;
+      }
+      .c-tool:hover {
+        color: var(--ink);
+        background: var(--row-hover);
+      }
+      .c-tool i {
+        font-size: 10px;
+      }
+      .c-sep {
+        width: 0.5px;
+        height: 12px;
+        background: var(--hint-glass);
+        flex: none;
+      }
+      .c-capsule {
+        display: inline-flex;
+        align-items: center;
+        gap: 3.5px;
+        font: 500 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 999px;
+        padding: 4px 7px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .c-capsule:hover {
+        color: var(--ink);
+        background: var(--hint-glass);
+      }
+      .c-capsule i {
+        font-size: 9.5px;
+      }
+      .c-capsule .chev {
+        font-size: 7.5px;
+      }
+      .c-grow {
+        flex: 1;
+        min-width: 2px;
+      }
+      .c-send {
+        display: inline-flex;
+        align-items: center;
+        gap: 3.5px;
+        font: 600 10px/1 inherit;
+        font-family: inherit;
+        color: #fff;
+        background: var(--accent);
+        box-shadow: var(--pill-on-glow);
+        border: none;
+        border-radius: 999px;
+        padding: 4.5px 9.5px;
+        cursor: pointer;
+        flex: none;
+      }
+      .stage:not([data-mat="daylight-ice"]) .c-send:not(.stop) {
+        color: #081120;
+      }
+      .c-send.stop {
+        background: var(--code-bad);
+      }
+      .c-send i {
+        font-size: 10.5px;
+      }
+
+      /* ============ 毛玻璃浮层系统（仅瞬态浮层走高饱和毛玻璃） ============ */
+      .pop-bk {
+        position: absolute;
+        inset: 0;
+        z-index: 20;
+        background: transparent;
+      }
+      .pop {
+        position: absolute;
+        z-index: 30;
+        display: none;
+        background: var(--glass-bg);
+        box-shadow: var(--glass-glow);
+        backdrop-filter: blur(32px) saturate(200%);
+        border-radius: 13px;
+        padding: 10px;
+        color: var(--ink);
+        font-size: 11px;
+      }
+      .pop.on {
+        display: block;
+      }
+      .pop-h {
+        font: 600 9.5px/1.5 inherit;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+        margin: 0 2px 6px;
+      }
+      .pop-h i {
+        font-size: 9.5px;
+        vertical-align: -1px;
+      }
+      .pop-i {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+        color: var(--ink-2);
+      }
+      .pop-i:hover {
+        background: var(--row-hover);
+        color: var(--ink);
+      }
+      .pop-i.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .pop-i .star {
+        margin-left: auto;
+        font-size: 10px;
+        color: var(--ink-3);
+      }
+      .pop-i.on .star {
+        color: var(--accent);
+      }
+      .pop-sub {
+        font-size: 9.5px;
+        color: var(--ink-3);
+        padding: 1px 8px;
+        margin-bottom: 4px;
+      }
+      .seg {
+        display: inline-flex;
+        gap: 2px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        padding: 2px;
+      }
+      .seg button {
+        font: 500 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-3);
+        border: none;
+        background: none;
+        border-radius: 6px;
+        padding: 4px 8px;
+        cursor: pointer;
+      }
+      .seg button.on {
+        background: var(--pill-on);
+        box-shadow: var(--pill-on-glow);
+        color: var(--pill-on-ink);
+        font-weight: 600;
+      }
+      .mp {
+        display: grid;
+        grid-template-columns: 1fr 1.25fr 0.95fr;
+        gap: 8px;
+      }
+      .mp-col {
+        min-width: 0;
+      }
+      .mp-q {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        padding: 5px 8px;
+        margin-bottom: 6px;
+        color: var(--ink-3);
+      }
+      .mp-q input {
+        border: none;
+        background: none;
+        outline: none;
+        font: 10.5px inherit;
+        font-family: inherit;
+        color: var(--ink);
+        width: 100%;
+      }
+      .mp-hint {
+        font-size: 9px;
+        color: var(--ink-3);
+        padding: 6px 8px 0;
+      }
+      .mp-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 2px;
+      }
+      .mp-row > b {
+        font-size: 10.5px;
+      }
+      .mp-row .seg {
+        margin-left: auto;
+      }
+      .tpl {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font: 600 11px/1 inherit;
+        color: var(--ink);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        padding: 6px 9px;
+        width: 100%;
+        cursor: pointer;
+      }
+      .tpl-sub {
+        font: 400 9.5px/1 inherit;
+        color: var(--ink-3);
+        margin-top: 5px;
+        padding: 0 2px;
+      }
+      .ar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 2px;
+        font-size: 10.5px;
+        color: var(--ink-2);
+      }
+      .ar .lbl {
+        width: 74px;
+        flex: none;
+      }
+      .ar .seg {
+        margin-left: auto;
+      }
+      .perm-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      .perm-row:hover {
+        background: var(--row-hover);
+      }
+      .perm-row.on {
+        background: var(--accent-soft);
+      }
+      .perm-dot {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        box-shadow: inset 0 0 0 1.5px var(--ink-3);
+        flex: none;
+      }
+      .perm-row.on .perm-dot {
+        box-shadow: inset 0 0 0 3.5px var(--accent);
+      }
+      .perm-row .pl {
+        font-weight: 600;
+        font-size: 11px;
+      }
+      .perm-row .pd {
+        font-size: 9.5px;
+        color: var(--ink-3);
+        margin-top: 1px;
+      }
+      .perm-row.on .pl {
+        color: var(--accent);
+      }
+      .git-sec {
+        padding: 4px 2px 6px;
+      }
+      .git-sec .g-l {
+        font: 600 9.5px/1 inherit;
+        color: var(--ink-3);
+        letter-spacing: 0.06em;
+        margin-bottom: 5px;
+      }
+      .gbtns {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .gbtn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 500 10.5px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 7px;
+        padding: 5px 9px;
+        cursor: pointer;
+      }
+      .gbtn:hover {
+        color: var(--ink);
+      }
+      .gbtn i {
+        font-size: 10.5px;
+      }
+      .gbtn.run {
+        color: var(--code-ok);
+      }
+      .bill {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .bill span {
+        font: 500 9.5px/1 inherit;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 6px;
+        padding: 4px 7px;
+        color: var(--ink-2);
+      }
+      /* 右键菜单 */
+      .menu {
+        min-width: 186px;
+        padding: 6px;
+      }
+      .menu .mi {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6.5px 9px;
+        border-radius: 8px;
+        cursor: pointer;
+        color: var(--ink-2);
+        font-size: 11px;
+      }
+      .menu .mi:hover {
+        background: var(--row-hover);
+        color: var(--ink);
+      }
+      .menu .mi i {
+        font-size: 12px;
+        color: var(--ink-3);
+      }
+      .menu .mi .k {
+        margin-left: auto;
+        font: 400 9.5px inherit;
+        color: var(--ink-3);
+      }
+      .menu .mi.danger {
+        color: var(--code-bad);
+      }
+      .menu .mi.danger i {
+        color: var(--code-bad);
+      }
+      .menu .md {
+        height: 0.5px;
+        background: var(--hint-glass);
+        margin: 5px 6px;
+      }
+      .menu .mnote {
+        font-size: 9px;
+        color: var(--ink-3);
+        padding: 5px 9px 2px;
+        line-height: 1.5;
+      }
+      .menu .mhead {
+        font: 600 9px/1.6 inherit;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+        padding: 4px 9px;
+      }
+      /* 检查器微浮层里的状态 */
+      .mini-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5.5px 8px;
+        font-size: 10.5px;
+        color: var(--ink-2);
+        border-radius: 8px;
+      }
+      .mini-row:hover {
+        background: var(--row-hover);
+      }
+      /* ⌘K 面板 */
+      .palette {
+        position: absolute;
+        z-index: 40;
+        left: 50%;
+        top: 64px;
+        transform: translateX(-50%);
+        width: 84%;
+        display: none;
+        background: var(--glass-bg);
+        box-shadow:
+          var(--glass-glow),
+          0 0 0 0.5px var(--hint-glass);
+        backdrop-filter: blur(32px) saturate(200%);
+        border-radius: 15px;
+        padding: 10px;
+      }
+      .palette.on {
+        display: block;
+      }
+      .pal-in {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 9px;
+        padding: 8px 11px;
+        margin-bottom: 8px;
+      }
+      .pal-in input {
+        border: none;
+        background: none;
+        outline: none;
+        font: 12px inherit;
+        font-family: inherit;
+        color: var(--ink);
+        width: 100%;
+      }
+      .pal-in i {
+        font-size: 12px;
+        color: var(--ink-3);
+      }
+      .pal-in .kkey {
+        font: 500 9.5px inherit;
+        color: var(--ink-3);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 5px;
+        padding: 3px 6px;
+      }
+      .pal-g {
+        font: 600 9px/1.8 inherit;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+        padding: 5px 8px 3px;
+      }
+      .pal-i {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6.5px 9px;
+        border-radius: 8px;
+        cursor: pointer;
+        color: var(--ink-2);
+        font-size: 11px;
+      }
+      .pal-i:hover,
+      .pal-i.hot {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .pal-i i {
+        font-size: 12px;
+        color: var(--ink-3);
+      }
+      .pal-i:hover i,
+      .pal-i.hot i {
+        color: var(--accent);
+      }
+      .pal-i .kkey {
+        margin-left: auto;
+        font: 400 9.5px inherit;
+        color: var(--ink-3);
+      }
+      .pal-none {
+        display: none;
+        text-align: center;
+        font-size: 10.5px;
+        color: var(--ink-3);
+        padding: 14px;
+      }
+      /* Layout 菜单 */
+      .lay-i .chk {
+        margin-left: auto;
+        font-size: 11px;
+        color: var(--accent);
+        visibility: hidden;
+      }
+      .lay-i.on .chk {
+        visibility: visible;
+      }
+
+      /* ============ 场景 ③ · 1 画布 5 分组设置 ============ */
+      .set-top {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 9px 12px;
+        flex-wrap: wrap;
+        position: sticky;
+        top: 0;
+        background: var(--frame-bg);
+        backdrop-filter: blur(24px) saturate(180%);
+        z-index: 5;
+        box-shadow: 0 0.5px 0 var(--hint-glass);
+      }
+      .scope {
+        display: flex;
+        gap: 2px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 999px;
+        padding: 2px;
+      }
+      .scope button {
+        font: 500 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-3);
+        border: none;
+        background: none;
+        border-radius: 999px;
+        padding: 4.5px 10px;
+        cursor: pointer;
+      }
+      .scope button.on {
+        background: var(--pill-on);
+        box-shadow: var(--pill-on-glow);
+        color: var(--pill-on-ink);
+        font-weight: 600;
+      }
+      .set-search {
+        flex: 1;
+        min-width: 150px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 999px;
+        padding: 6px 11px;
+        color: var(--ink-3);
+      }
+      .set-search input {
+        border: none;
+        background: none;
+        outline: none;
+        font: 11px inherit;
+        font-family: inherit;
+        color: var(--ink);
+        width: 100%;
+      }
+      .set-search i {
+        font-size: 11px;
+      }
+      .set-search .kkey {
+        font: 500 9.5px inherit;
+        background: var(--pill-glass);
+        border-radius: 5px;
+        padding: 2.5px 5.5px;
+      }
+      .set-tabs {
+        display: flex;
+        gap: 3px;
+      }
+      .set-tabs button {
+        font: 500 10px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-3);
+        border: none;
+        background: none;
+        border-radius: 999px;
+        padding: 5px 10px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+      }
+      .set-tabs button i {
+        font-size: 10.5px;
+      }
+      .set-tabs button.on {
+        background: var(--pill-on);
+        box-shadow: var(--pill-on-glow);
+        color: var(--pill-on-ink);
+        font-weight: 600;
+      }
+      .set-body {
+        padding: 6px 12px 14px;
+        height: 498px;
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      .sgh {
+        font: 600 10px/1.6 inherit;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+        padding: 10px 2px 5px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .sgh i {
+        font-size: 11px;
+        color: var(--ink-2);
+      }
+      .srow {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 9px;
+        border-radius: 9px;
+        min-height: 38px;
+      }
+      .srow:hover {
+        background: var(--row-hover);
+      }
+      .sl {
+        flex: 1;
+        min-width: 0;
+      }
+      .sl b {
+        display: block;
+        font: 600 11.5px/1.45 inherit;
+        color: var(--ink);
+      }
+      .sl span {
+        display: block;
+        font: 400 9.5px/1.5 inherit;
+        color: var(--ink-3);
+      }
+      .sel {
+        font: 500 10.5px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 8px;
+        padding: 5.5px 9px;
+        white-space: nowrap;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .sel i {
+        font-size: 8.5px;
+        color: var(--ink-3);
+      }
+      .val {
+        font: 400 10.5px/1.4 inherit;
+        color: var(--ink-2);
+        white-space: nowrap;
+      }
+      .val .ok {
+        color: var(--code-ok);
+      }
+      .val .hot {
+        color: var(--warn);
+      }
+      .sw {
+        width: 32px;
+        height: 18px;
+        border-radius: 999px;
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        position: relative;
+        cursor: pointer;
+        flex: none;
+        transition: background 0.18s;
+      }
+      .sw::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: var(--dot-idle);
+        transition:
+          transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+          background 0.18s;
+      }
+      .sw.on {
+        background: var(--accent);
+      }
+      .sw.on::after {
+        transform: translateX(14px);
+        background: #fff;
+      }
+      .btn-s {
+        font: 500 10.5px/1 inherit;
+        font-family: inherit;
+        color: var(--ink-2);
+        background: var(--pill-glass);
+        box-shadow: var(--aux-line);
+        border: none;
+        border-radius: 8px;
+        padding: 5.5px 10px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        white-space: nowrap;
+      }
+      .btn-s:hover {
+        color: var(--ink);
+      }
+      .btn-s i {
+        font-size: 10.5px;
+      }
+      .btn-s.hot {
+        color: var(--accent);
+      }
+      .prov-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 7px;
+        padding: 4px 2px 10px;
+      }
+      .pv {
+        background: var(--t2);
+        box-shadow: var(--aux-line);
+        border-radius: 10px;
+        padding: 9px 10px;
+        cursor: pointer;
+        position: relative;
+      }
+      .pv:hover {
+        background: var(--row-hover);
+      }
+      .pv .pv-t {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font: 600 11px/1 inherit;
+        color: var(--ink);
+      }
+      .pv .pv-t i {
+        font-size: 12px;
+        color: var(--ink-2);
+      }
+      .pv .pv-m {
+        font: 400 9.5px/1.6 inherit;
+        color: var(--ink-3);
+        margin-top: 4px;
+      }
+      .pv .pv-d {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+      }
+      .pv .pv-d.ok {
+        background: var(--code-ok);
+      }
+      .srctag {
+        position: absolute;
+        top: -1.5px;
+        right: 8px;
+        font: 600 8px/1 inherit;
+        letter-spacing: 0.06em;
+        color: var(--ink-3);
+        background: var(--t1);
+        padding: 2px 5px;
+        border-radius: 0 0 4px 4px;
+      }
+      .mat-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 7px;
+        padding: 4px 2px 10px;
+      }
+      .mat-card {
+        cursor: pointer;
+        border-radius: 11px;
+        overflow: hidden;
+        box-shadow: var(--aux-line);
+        background: var(--t2);
+      }
+      .mat-card .mv {
+        height: 44px;
+        position: relative;
+      }
+      .mat-card .mv i {
+        position: absolute;
+        font-size: 0;
+      }
+      .mat-card .mv .t {
+        position: absolute;
+        inset: 8px 14px 8px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .mat-card .mv .t span {
+        flex: 1;
+        border-radius: 2.5px;
+      }
+      .mat-card .ml {
+        font: 500 10px/1 inherit;
+        padding: 6px 8px;
+        color: var(--ink-2);
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .mat-card.on .ml {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .mat-card.on .ml i {
+        color: var(--accent);
+        font-size: 10px;
+      }
+      .mv.ice {
+        background: linear-gradient(135deg, #ffe2cf, #ffd8ec 40%, #d0e6ff 72%, #c9f7ea);
+      }
+      .mv.ice .t span:nth-child(1) {
+        background: #fff;
+      }
+      .mv.ice .t span:nth-child(2) {
+        background: #f1f5fc;
+      }
+      .mv.ice .t span:nth-child(3) {
+        background: #ebf1fa;
+      }
+      .mv.aurora {
+        background: linear-gradient(148deg, #0a0f1d, #0d1528 45%, #140f2e);
+      }
+      .mv.aurora::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(34px 34px at 22% 20%, rgba(0, 229, 182, 0.4), transparent 70%),
+          radial-gradient(40px 40px at 82% 75%, rgba(168, 122, 255, 0.42), transparent 70%);
+      }
+      .mv.aurora .t span:nth-child(1) {
+        background: rgba(16, 20, 30, 0.92);
+      }
+      .mv.aurora .t span:nth-child(2) {
+        background: rgba(13, 17, 27, 0.89);
+      }
+      .mv.aurora .t span:nth-child(3) {
+        background: rgba(20, 25, 38, 0.92);
+      }
+      .mv.titan {
+        background: linear-gradient(180deg, #141519, #0c0d10);
+      }
+      .mv.titan .t span:nth-child(1) {
+        background: #141519;
+      }
+      .mv.titan .t span:nth-child(2) {
+        background: #101115;
+      }
+      .mv.titan .t span:nth-child(3) {
+        background: #181a20;
+      }
+      .mv.nebula {
+        background: linear-gradient(148deg, #0b0f22, #1b1040);
+      }
+      .mv.nebula::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(34px 34px at 20% 25%, rgba(143, 123, 255, 0.5), transparent 70%),
+          radial-gradient(38px 38px at 80% 70%, rgba(0, 229, 182, 0.35), transparent 70%);
+      }
+      .mv.nebula .t span:nth-child(1) {
+        background: rgba(14, 18, 31, 0.78);
+      }
+      .mv.nebula .t span:nth-child(2) {
+        background: rgba(11, 14, 25, 0.72);
+      }
+      .mv.nebula .t span:nth-child(3) {
+        background: rgba(21, 26, 44, 0.64);
+      }
+      .lockrow {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: var(--accent-soft);
+        border-radius: 10px;
+        padding: 10px 12px;
+      }
+      .lockrow .lk {
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        background: var(--pill-on);
+        box-shadow: var(--pill-on-glow);
+        color: var(--accent);
+        flex: none;
+      }
+      .lockrow .lk i {
+        font-size: 14px;
+      }
+      .lockrow b {
+        font: 600 11.5px/1.5 inherit;
+        color: var(--ink);
+        display: block;
+      }
+      .lockrow span {
+        font: 400 9.5px/1.5 inherit;
+        color: var(--ink-2);
+        display: block;
+      }
+      .lock-badge {
+        font: 600 9px/1 inherit;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+        background: var(--pill-glass);
+        border-radius: 999px;
+        padding: 4px 9px;
+        white-space: nowrap;
+      }
+      /* 场景 2 提示条 */
+      .hint-line {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 8px 12px 2px;
+      }
+      .hint-pill {
+        font: 500 10px/1 inherit;
+        color: var(--ink-3);
+        background: var(--hint-glass);
+        box-shadow: var(--aux-line);
+        border-radius: 999px;
+        padding: 4.5px 10px;
+      }
+      .hint-pill b {
+        color: var(--ink-2);
+        font-weight: 600;
+      }
+
+      /* 场景切换 */
+      .scene {
+        display: none;
+      }
+      .scene.on {
+        display: block;
+      }
+      .s3win .win-in {
+        background: var(--t1);
+      }
+      .s2 .col-left {
+        grid-template-rows: 1fr;
+      }
+      .s1 .panel.term {
+        grid-row: 2;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="root">
+      <div class="chips">
+        <div class="c-grp">
+          <span class="c-label">页面解剖</span>
+          <button class="chip on" data-scene="s1">① 会话 · 模型 · 协同</button>
+          <button class="chip" data-scene="s2">② 顶栏 · 右键 · ⌘K</button>
+          <button class="chip" data-scene="s3">③ 1画布5分组设置</button>
+        </div>
+        <div class="c-grp">
+          <span class="c-label">外观</span>
+          <button class="chip mat on" data-mat="auto">昼夜自动</button>
+          <button class="chip mat" data-mat="obsidian-aurora">黑曜极光</button>
+          <button class="chip mat" data-mat="titanium-obsidian">钛金黑檀</button>
+          <button class="chip mat" data-mat="nebula-translucent">星云半透</button>
+          <button class="chip mat" data-mat="daylight-ice">白昼冰晶</button>
+        </div>
+      </div>
+      <div class="title-line">
+        CoByte V2 · 第一版（v1.0 100% 替代 V1）全页面 / 菜单 / 模型选择器 / 设置交互解剖 — 「静如纸
+        · 动如玻璃」零套娃渐进披露
+      </div>
+
+      <div class="stage" id="stage" data-mat="obsidian-aurora">
+        <!-- 窗口外框 -->
+        <div class="win">
+          <div class="win-in">
+            <!-- ============ 场景 ① ============ -->
+            <section class="scene s1 on">
+              <div class="topbar">
+                <div class="tb-ctrl"><i></i><i></i><i></i></div>
+                <button class="tb-pill" title="⌘B Arc 抽屉目录（仅抽屉态显示）">
+                  <i data-ic="menu"></i><span>⌘B</span>
+                </button>
+                <button class="tb-pill" id="btn-proj1" title="项目 / 机器快切">
+                  <i data-ic="folder"></i><span>CoByte · 本机</span><i data-ic="chev"></i>
+                </button>
+                <button class="tb-pill" id="btn-new1">
+                  <i data-ic="plus"></i>新会话 <i data-ic="chev" style="font-size: 8.5px"></i>
+                </button>
+                <div class="tb-spacer"></div>
+                <span class="tb-dot" title="仅发生时浮现"><i data-ic="clock"></i>审批 1</span>
+                <button class="tb-pill" id="btn-k1"><i data-ic="cmd"></i>⌘K</button>
+                <button class="tb-pill" id="btn-layout1">
+                  <i data-ic="layout"></i>Layout <i data-ic="chev"></i>
+                </button>
+              </div>
+
+              <div class="main s1main">
+                <div class="col-left">
+                  <div class="panel dir">
+                    <div class="dir-head">
+                      <div class="dsearch">
+                        <i data-ic="search"></i><input placeholder="搜索会话…" />
+                      </div>
+                      <div class="dfilter" title="机器筛选"><i data-ic="server"></i></div>
+                    </div>
+                    <div class="proj-row" data-proj="CoByte">
+                      <i data-ic="folder"></i>CoByte<i class="padd" data-ic="plus"></i>
+                    </div>
+                    <div class="sess-row focused"><span class="dot run"></span>实现 V2 主壳</div>
+                    <div class="sess-row open">
+                      <span class="dot approval"></span>Phase 1 门禁收口
+                    </div>
+                    <div class="sess-row off">
+                      <span class="dot idle"></span>移动端 Stage-Strip 草案
+                    </div>
+                    <div class="sess-row off"><span class="dot idle"></span>knip 死代码审计</div>
+                    <div class="proj-row" data-proj="cobyte-plugin-scm">
+                      <i data-ic="folder"></i>cobyte-plugin-scm<i class="padd" data-ic="plus"></i>
+                    </div>
+                    <div class="sess-row off"><span class="dot idle"></span>签名注册表扩展</div>
+                    <div class="arch">
+                      <i data-ic="archive"></i>归档 / 已完结 · 12<i
+                        class="chev"
+                        data-ic="chevr"
+                      ></i>
+                    </div>
+                  </div>
+                  <div class="panel term">
+                    <div class="term-head">
+                      <i data-ic="terminal"></i>终端 · zsh
+                      <span style="margin-left: auto" class="dot idle" title="空闲"></span>
+                    </div>
+                    <div class="term-body">
+                      <span class="pmt">$</span> vp test run packages/client-runtime
+                      <span class="ok">✓ 214 passed</span> (1.2s) <span class="pmt">$</span> vp run
+                      knip:check<span class="term-caret"></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="panel sess">
+                  <div class="sess-head">
+                    <div class="tabstrip" title=">=2 合页列自动凝聚紧凑胶囊轨（零通宽灰槽）">
+                      <span class="ts on"><span class="dot run"></span>实现 V2 主壳</span>
+                      <span class="ts"><span class="dot approval"></span>门禁收口</span>
+                    </div>
+                    <button class="micro" id="btn-git">
+                      <i data-ic="branch"></i>feat/web-ui-v2 · PR #42 <span class="ck">✓</span
+                      ><i data-ic="chev" style="font-size: 8px"></i>
+                    </button>
+                    <div class="hov-aux">
+                      <button title="页内查找 ⌘F"><i data-ic="search"></i></button>
+                      <button title="会话菜单" id="btn-sess-more"><i data-ic="dots"></i></button>
+                      <button title="撕成浮窗"><i data-ic="out"></i></button>
+                      <button title="收起回目录待命（Park ≠ Destroy）"><i data-ic="x"></i></button>
+                    </div>
+                  </div>
+                  <div class="ribbon" id="ribbon">
+                    <i data-ic="shield"></i>
+                    <span class="rb-name">后台合页 · 门禁收口</span>
+                    <span class="rb-desc">请求修改 Egress Guard 规则</span>
+                    <span class="rb-ring"
+                      ><i data-ic="clock"></i><span class="rb-t" id="rb-t">09:42</span></span
+                    >
+                    <span class="rb-sp"></span>
+                    <button class="rb-btn rb-approve" id="rb-yes">批准</button>
+                    <button class="rb-btn rb-reject" id="rb-no">拒绝</button>
+                  </div>
+                  <div class="tag-hint">
+                    移入会话右上角浮现 4 枚微胶囊 · 选中文本将浮现「引用 · 拆子任务」
+                  </div>
+                  <div class="flow">
+                    <div class="msg ask">把 Phase 1 分屏树与材质引擎的收口提交给我看</div>
+                    <div class="msg ai">
+                      好的。先跑通 <code>workspace-dock-layout</code> 递归二分树与
+                      <code>floats[]</code> 宿主不变量，再锁材质 Token：
+                      <div class="tool-line">
+                        <i data-ic="check" class="ck"></i>Read 3 files&nbsp;&nbsp;<i
+                          data-ic="zap"
+                          class="ck"
+                        ></i
+                        >Edit 12 files&nbsp;&nbsp;<i data-ic="terminal"></i>1 cmd&nbsp;&nbsp;<span
+                          >▸ 展开工具流</span
+                        >
+                      </div>
+                      <div class="codebox">
+                        <span class="c">// DockSplitNode | DockGroupNode —— 全节点平权</span>
+                        <span class="k">const</span> root = split(<span class="k">0.25</span>,
+                        dirStack, sessions); <span class="g">assert</span> root.minLeafWidth &gt;=
+                        180 <span class="c">// 引擎硬下限</span>
+                      </div>
+                      智能呼吸缝与 0px 静态缝隙已按 §4.1 Token 落位，`cubic-bezier(0.2,0.8,0.2,1)`
+                      180ms 贴合回纸面。
+                    </div>
+                    <div class="subgrp">
+                      <i data-ic="branch"></i>子代理 · GPT 状态机引擎 2 项 ✓&nbsp;&nbsp;<i
+                        data-ic="chev"
+                      ></i>
+                    </div>
+                    <div class="sel-hint">
+                      此处为纸面直排：用户提问为轻柔微染胶囊，AI
+                      回复直印纸面，代码块无实线边框微升阶底条 —— 零套娃。
+                    </div>
+                  </div>
+                  <div class="queue">
+                    <div class="q-pill">
+                      <i data-ic="clock"></i>排队 · 2
+                      <div class="q-menu">
+                        <span>立即插队 Steer</span><span>编辑草稿</span><span>取消 1 条</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="composer">
+                    <div class="c-input">
+                      <span class="ph"
+                        >把 4 个会话列并排验证 5 级 Container Queries… 支持 + 附件 · @ 提及 · / 命令
+                        · $ Skill</span
+                      ><span class="caret"></span>
+                    </div>
+                    <div class="c-bar">
+                      <button class="c-tool" title="+ 附件 / 图片 / SnapShot">
+                        <i data-ic="plus"></i>
+                      </button>
+                      <button class="c-tool" id="btn-at" title="@ 文件 / 目录 / 会话 / 机器">
+                        @
+                      </button>
+                      <button
+                        class="c-tool"
+                        id="btn-slash"
+                        title="/ 斜杠命令 · $ Skill · # PR"
+                        style="font-weight: 700"
+                      >
+                        /
+                      </button>
+                      <span class="c-sep"></span>
+                      <button class="c-capsule" id="btn-model">
+                        <i data-ic="cpu"></i><span id="caps-model">Opus 5.5 · High</span
+                        ><i class="chev" data-ic="chev"></i>
+                      </button>
+                      <button class="c-capsule" id="btn-collab">
+                        <i data-ic="users"></i><span id="caps-collab">Collab · Auto</span
+                        ><i class="chev" data-ic="chev"></i>
+                      </button>
+                      <button class="c-capsule" id="btn-perm">
+                        <i data-ic="shield"></i><span id="caps-perm">Full Access</span
+                        ><i class="chev" data-ic="chev"></i>
+                      </button>
+                      <span class="c-grow"></span>
+                      <button class="c-send" id="btn-send">
+                        <i data-ic="up"></i><span>插队</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ============ 场景 ② ============ -->
+            <section class="scene s2">
+              <div class="topbar">
+                <div class="tb-ctrl"><i></i><i></i><i></i></div>
+                <button class="tb-pill"><i data-ic="menu"></i><span>⌘B</span></button>
+                <button class="tb-pill">
+                  <i data-ic="folder"></i><span>CoByte · 远程 vps-2</span><i data-ic="chev"></i>
+                </button>
+                <button class="tb-pill"><i data-ic="plus"></i>新会话</button>
+                <div class="tb-spacer"></div>
+                <button class="tb-pill" id="btn-k2"><i data-ic="cmd"></i>⌘K</button>
+                <button class="tb-pill" id="btn-layout2">
+                  <i data-ic="layout"></i>Layout <i data-ic="chev"></i>
+                </button>
+              </div>
+              <div class="hint-line">
+                <button class="tb-pill" id="btn-demo-lay">
+                  <b>点击预览</b> · Layout ▾ 预设与面板菜单
+                </button>
+                <button class="tb-pill" id="btn-demo-sess">
+                  <b>点击预览</b> · 会话右键菜单 (对比 × 收起)
+                </button>
+                <button class="tb-pill" id="btn-demo-proj"><b>点击预览</b> · 项目菜单</button>
+                <button class="tb-pill" id="btn-demo-cmd">
+                  <b>点击预览</b> · ⌘K 液态玻璃命令面板
+                </button>
+              </div>
+              <div class="main s1main">
+                <div class="col-left">
+                  <div class="panel dir" style="flex: 1">
+                    <div class="dir-head">
+                      <div class="dsearch">
+                        <i data-ic="search"></i><input placeholder="搜索会话…" />
+                      </div>
+                      <div class="dfilter"><i data-ic="server"></i></div>
+                    </div>
+                    <div class="proj-row" data-proj="CoByte">
+                      <i data-ic="folder"></i>CoByte<i class="padd" data-ic="plus"></i>
+                    </div>
+                    <div class="sess-row focused" data-m="rename">
+                      <span class="dot run"></span>实现 V2 主壳
+                    </div>
+                    <div class="sess-row open" data-m="archive">
+                      <span class="dot idle"></span>Phase 1 门禁收口
+                    </div>
+                    <div class="sess-row off">
+                      <span class="dot idle"></span>移动端 Stage-Strip 草案
+                    </div>
+                    <div class="sess-row off"><span class="dot idle"></span>knip 死代码审计</div>
+                    <div class="arch">
+                      <i data-ic="archive"></i>归档 / 已完结 · 12<i
+                        class="chev"
+                        data-ic="chevr"
+                      ></i>
+                    </div>
+                  </div>
+                </div>
+                <div class="panel sess">
+                  <div class="sess-head">
+                    <div class="eyebrow" title="单会话列：无胶囊框、无底槽，水墨微眉直印纸面">
+                      <span class="dot run"></span>实现 V2 主壳
+                    </div>
+                    <button class="micro">
+                      <i data-ic="branch"></i>feat/web-ui-v2 · PR #42 <span class="ck">✓</span>
+                    </button>
+                    <div class="hov-aux">
+                      <button><i data-ic="search"></i></button>
+                      <button><i data-ic="dots"></i></button>
+                      <button><i data-ic="out"></i></button>
+                      <button><i data-ic="x"></i></button>
+                    </div>
+                  </div>
+                  <div class="tag-hint">
+                    会话行：仅 状态呼吸点 + 会话名（零徽章铁律）· 未上屏 440 浅墨 / 已上屏 650 加粗
+                    / 焦点唯一 --accent-soft 底色
+                  </div>
+                  <div class="flow" style="padding-top: 8px">
+                    <div class="msg ask">右键「实现 V2 主壳」看看零弹窗的上下文菜单</div>
+                    <div class="msg ai">
+                      上下文菜单全部毛玻璃就地展开，绝不弹窗打断隔壁列；与画布右上角
+                      <code>×</code> 语义区分：<b>×</b> 仅收起待命（Park ≠ Destroy），<b>Delete</b>
+                      才彻底删除。
+                    </div>
+                    <div class="msg ask">再点一次顶部 ⌘K，试试液态玻璃命令面板</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ============ 场景 ③ ============ -->
+            <section class="scene s3 s3win">
+              <div class="topbar" style="padding-bottom: 2px">
+                <div class="tb-ctrl"><i></i><i></i><i></i></div>
+                <button class="tb-pill"><i data-ic="sliders"></i>设置 · 单画布 5 分组</button>
+                <div class="tb-spacer"></div>
+                <span class="tb-dot"><i data-ic="clock"></i>审批 0</span>
+              </div>
+              <div class="set-top">
+                <div class="scope" id="set-scope">
+                  <button class="on">全局</button><button>本机</button><button>项目</button
+                  ><button>工作树</button>
+                </div>
+                <div class="set-search" id="set-qwrap">
+                  <span class="kkey">⌘,</span><i data-ic="search"></i
+                  ><input id="set-q" placeholder="搜索设置 · 快捷键 · Provider · 插件…" />
+                </div>
+                <div class="set-tabs" id="set-tabs">
+                  <button class="on" data-g="all"><i data-ic="sliders"></i>全部</button>
+                  <button data-g="g1">通用</button>
+                  <button data-g="g2"><i data-ic="cpu"></i>智能体</button>
+                  <button data-g="g3"><i data-ic="plug"></i>插件</button>
+                  <button data-g="g4"><i data-ic="moon"></i>外观</button>
+                  <button data-g="g5"><i data-ic="lock"></i>隐私</button>
+                </div>
+              </div>
+              <div class="set-body" id="set-body">
+                <!-- G1 通用与工作区 -->
+                <div class="sgroup" data-g="g1">
+                  <div class="sgh"><i data-ic="sliders"></i>通用与工作区</div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl"><b>界面语言</b><span>10 语种 · i18n 目录同步</span></div>
+                    <div class="sel">简体中文 <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl"><b>通知</b><span>完成 / 审批 / 队列插队提醒</span></div>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl"><b>高危确认项</b><span>出网 / 存储清理 / 外部隧道</span></div>
+                    <div class="sel">智能确认 <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl">
+                      <b>对话与输入习惯</b
+                      ><span>Enter 发送 · Shift+Enter 换行 · @ / $ # 触发器</span>
+                    </div>
+                    <div class="val">Enter 发送</div>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl">
+                      <b>项目脚本与 Git / Diff / Worktree 清理规则</b
+                      ><span>90 天保留 · 工作树随 PR 合并自动回收</span>
+                    </div>
+                    <div class="sel">默认规则 <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl">
+                      <b>快捷键录制器</b><span>⌘K 面板内录制 / 上写 / 移除</span>
+                    </div>
+                    <button class="btn-s"><i data-ic="zap"></i>录制</button>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl"><b>桌面 SnapShot</b><span>⌘⇧S 截屏粘贴到输入框</span></div>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g1">
+                    <div class="sl"><b>已归档会话</b><span>折叠抽屉 · 12 条</span></div>
+                    <button class="btn-s">查看 <i data-ic="chevr"></i></button>
+                  </div>
+                </div>
+                <!-- G2 智能体与模型 -->
+                <div class="sgroup" data-g="g2">
+                  <div class="sgh"><i data-ic="cpu"></i>智能体与模型 · Provider 实例</div>
+                  <div class="prov-grid">
+                    <div class="pv">
+                      <span class="pv-d ok"></span>
+                      <div class="pv-t"><i data-ic="cpu"></i>Claude Code</div>
+                      <div class="pv-m">本机 · OAuth ✓ · 默认实例<br />secretRef 零明文密钥</div>
+                    </div>
+                    <div class="pv">
+                      <span class="pv-d ok"></span>
+                      <div class="pv-t"><i data-ic="globe"></i>Antigravity</div>
+                      <div class="pv-m">Gemini 3 · 2 模型<br />CLI 更新可用</div>
+                    </div>
+                    <div class="pv">
+                      <span class="pv-d ok"></span>
+                      <div class="pv-t"><i data-ic="server"></i>Codex</div>
+                      <div class="pv-m">gpt-6.2-sol · 远程已链接<br />兜底路由 L2</div>
+                    </div>
+                  </div>
+                  <div class="srow" data-g="g2">
+                    <div class="sl">
+                      <b>默认 / 兜底模型</b><span>Coordinator 路由 L0→L1→L2</span>
+                    </div>
+                    <div class="val">Fable 5.2 → Sonnet 5.5</div>
+                  </div>
+                  <div class="srow" data-g="g2">
+                    <div class="sl">
+                      <b>协同角色模板</b><span>L0 协调 / L1 视觉 / L2 状态机 · 条件路由</span>
+                    </div>
+                    <div class="sel">Gemini-Fable-GPT <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g2">
+                    <div class="sl">
+                      <b>AI Review 绑定</b><span>设计定稿时 / 功能交付前 双行独立评审</span>
+                    </div>
+                    <div class="val">Auto · Deep</div>
+                  </div>
+                  <div class="srow" data-g="g2">
+                    <div class="sl"><b>Agent 浏览器配置</b><span>预览 / 截图 / 表单操作</span></div>
+                    <div class="sel">Chromium · headed <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g2">
+                    <div class="sl">
+                      <b>定时与 Webhook 任务</b><span>3 任务 · 1 Webhook 已订阅</span>
+                    </div>
+                    <button class="btn-s">管理 <i data-ic="chevr"></i></button>
+                  </div>
+                </div>
+                <!-- G3 插件 · 机器人 · 同步 -->
+                <div class="sgroup" data-g="g3">
+                  <div class="sgh">
+                    <i data-ic="plug"></i>插件 · 机器人 · 同步
+                    <span style="text-transform: none; letter-spacing: 0; font-weight: 400"
+                      >（无缝融合原 Control Center 5 Tab）</span
+                    >
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl">
+                      <b>official.scm-github</b
+                      ><span
+                        >内置 · 已签名 <span class="ok">✓</span> · 热重载
+                        <span class="ok">●</span></span
+                      >
+                    </div>
+                    <button class="btn-s">行内配置 <i data-ic="chevr"></i></button>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl">
+                      <b>official.preview</b
+                      ><span
+                        >内置 · 已签名 <span class="ok">✓</span> · 热重载
+                        <span class="ok">●</span></span
+                      >
+                    </div>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl">
+                      <b>official.snapshot</b
+                      ><span
+                        >内置 · 已签名 <span class="ok">✓</span> · 热重载
+                        <span class="ok">●</span></span
+                      >
+                    </div>
+                    <div class="sw"></div>
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl">
+                      <b>IM 机器人 · NapCatQQ</b><span>SOUL.md · 决策门走审批队列</span>
+                    </div>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl"><b>Context X-Ray 监控</b><span>4 会话实时上下文透视</span></div>
+                    <div class="sel">监控中 <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl">
+                      <b>Git 便携配置同步</b><span>跨机器同步 .gitconfig 片段</span>
+                    </div>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g3">
+                    <div class="sl">
+                      <b>只读旧数据迁移器</b><span>签名只读 importer · 复制进 ~/.cobyte/</span>
+                    </div>
+                    <button class="btn-s hot">运行导入 <i data-ic="chevr"></i></button>
+                  </div>
+                </div>
+                <!-- G4 布局与外观 -->
+                <div class="sgroup" data-g="g4">
+                  <div class="sgh"><i data-ic="moon"></i>布局与外观</div>
+                  <div class="srow" data-g="g4">
+                    <div class="sl">
+                      <b>昼夜模式</b><span>跟随系统 / 浅色 / 深色（手选即锁定）</span>
+                    </div>
+                    <div class="seg" data-sg="day">
+                      <button class="on">跟随系统</button><button>浅色</button><button>深色</button>
+                    </div>
+                  </div>
+                  <div class="srow" data-g="g4" style="display: block">
+                    <div class="sl" style="margin-bottom: 6px">
+                      <b>材质风格（1 浅 + 3 深 · 点击卡片实时预览）</b>
+                    </div>
+                    <div class="mat-grid" id="mat-grid">
+                      <div class="mat-card" data-matpick="daylight-ice">
+                        <div class="mv ice">
+                          <div class="t"><span></span><span></span><span></span></div>
+                        </div>
+                        <div class="ml">
+                          白昼冰晶<i data-ic="check" style="visibility: hidden"></i>
+                        </div>
+                      </div>
+                      <div class="mat-card on" data-matpick="obsidian-aurora">
+                        <div class="mv aurora">
+                          <div class="t"><span></span><span></span><span></span></div>
+                        </div>
+                        <div class="ml">
+                          黑曜极光 · 默认<i data-ic="check" style="visibility: visible"></i>
+                        </div>
+                      </div>
+                      <div class="mat-card" data-matpick="titanium-obsidian">
+                        <div class="mv titan">
+                          <div class="t"><span></span><span></span><span></span></div>
+                        </div>
+                        <div class="ml">
+                          钛金黑檀<i data-ic="check" style="visibility: hidden"></i>
+                        </div>
+                      </div>
+                      <div class="mat-card" data-matpick="nebula-translucent">
+                        <div class="mv nebula">
+                          <div class="t"><span></span><span></span><span></span></div>
+                        </div>
+                        <div class="ml">
+                          星云半透<i data-ic="check" style="visibility: hidden"></i>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="srow" data-g="g4">
+                    <div class="sl">
+                      <b>毛玻璃性能档</b><span>T2 默认 · 电池 / T1 / T0 自动降级</span>
+                    </div>
+                    <div class="seg" data-sg="perf">
+                      <button class="on">Auto</button><button>T2</button><button>T1</button
+                      ><button>T0</button>
+                    </div>
+                  </div>
+                  <div class="srow" data-g="g4">
+                    <div class="sl">
+                      <b>字体字号</b><span>13px Aa · 14px Aa · 等宽 Cascadia / SF Mono</span>
+                    </div>
+                    <div class="sel">13px <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g4">
+                    <div class="sl">
+                      <b>空间预设</b
+                      ><span>underdir 默认 / standard / drawer ⌘B / focus / pair / wall</span>
+                    </div>
+                    <div class="sel">underdir <i data-ic="chev"></i></div>
+                  </div>
+                  <div class="srow" data-g="g4">
+                    <div class="sl">
+                      <b>主题编辑器</b><span>自定义 accent / tone-0~3 / 圆角阶梯</span>
+                    </div>
+                    <button class="btn-s">打开 <i data-ic="chevr"></i></button>
+                  </div>
+                </div>
+                <!-- G5 隐私 · 安全 · 系统 -->
+                <div class="sgroup" data-g="g5">
+                  <div class="sgh"><i data-ic="lock"></i>隐私 · 安全 · 系统</div>
+                  <div class="srow" data-g="g5" style="align-items: stretch">
+                    <div class="lockrow" style="flex: 1">
+                      <span class="lk"><i data-ic="lock"></i></span>
+                      <div style="flex: 1">
+                        <b>零商业遥测 · 品牌承诺</b
+                        ><span
+                          >商业分析 / 崩溃 SDK / 遥测域名 100% 拦截，check-zero-telemetry
+                          门禁每推必跑</span
+                        >
+                      </div>
+                      <span class="lock-badge">锁定 · 不可关闭</span>
+                    </div>
+                  </div>
+                  <div class="srow" data-g="g5">
+                    <div class="sl">
+                      <b>Egress Guard L1 出网防火墙</b><span>24 条规则 · EgressProof 逐次校验</span>
+                    </div>
+                    <div class="sel">已启用 <i data-ic="chev"></i></div>
+                    <div class="sw on"></div>
+                  </div>
+                  <div class="srow" data-g="g5">
+                    <div class="sl">
+                      <b>特权审批队列</b
+                      ><span>10 分钟 TTL · 哈希链审计日志 · 仅本地主会话授权</span>
+                    </div>
+                    <div class="val">当前 <b style="color: var(--ink)">0</b> 待批</div>
+                  </div>
+                  <div class="srow" data-g="g5">
+                    <div class="sl">
+                      <b>远程访问 / Relay / 链接环境 / 外部隧道</b
+                      ><span>本机 · Relay 关 · 已链接 2 台</span>
+                    </div>
+                    <button class="btn-s">管理 <i data-ic="chevr"></i></button>
+                  </div>
+                  <div class="srow" data-g="g5">
+                    <div class="sl">
+                      <b>更新中心</b><span>Stable / Beta / Nightly / Internal + 快捷本地更新</span>
+                    </div>
+                    <div class="seg" data-sg="chnl">
+                      <button class="on">Stable</button><button>Beta</button
+                      ><button>Internal</button>
+                    </div>
+                    <button class="btn-s hot">快捷本地更新</button>
+                  </div>
+                  <div class="srow" data-g="g5">
+                    <div class="sl">
+                      <b>SQLite 空间回收</b><span>1.2GB 可回收 · 离线后执行</span>
+                    </div>
+                    <button class="btn-s">回收 <i data-ic="chevr"></i></button>
+                  </div>
+                  <div class="srow" data-g="g5">
+                    <div class="sl">
+                      <b>进程 / Span 诊断</b><span>零遥测 · 纯本地 Effect 服务链路追踪</span>
+                    </div>
+                    <button class="btn-s">打开诊断 <i data-ic="chevr"></i></button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- ============ 浮层：全部毛玻璃 · 静态场景无实时重采样 ============ -->
+        <div class="pop-bk" id="bk" style="display: none"></div>
+
+        <!-- 模型与推理特征选择器（三栏） -->
+        <div class="pop" id="p-model" data-minw="440">
+          <div class="mp">
+            <div class="mp-col">
+              <div class="pop-h">Provider 实例 <i data-ic="server"></i></div>
+              <div class="pop-i on" data-k="prov" data-v="本机">本机 · Claude Code</div>
+              <div class="pop-i" data-k="prov" data-v="Antigravity">Antigravity · Gemini</div>
+              <div class="pop-i" data-k="prov" data-v="Codex">Codex · 远程</div>
+              <div class="pop-i" data-k="prov" data-v="负载均衡">自动负载均衡</div>
+            </div>
+            <div class="mp-col">
+              <div class="pop-h">模型 <i data-ic="search"></i></div>
+              <div class="mp-q">
+                <i data-ic="search"></i><input id="mp-q" placeholder="模糊搜索…" />
+              </div>
+              <div class="pop-i" data-k="mod" data-v="Claude Fable 5.2">
+                <span>Claude Fable 5.2</span><i class="star" data-ic="star"></i>
+              </div>
+              <div class="pop-i on" data-k="mod" data-v="Claude Opus 5.5">
+                <span>Claude Opus 5.5</span>
+              </div>
+              <div class="pop-i" data-k="mod" data-v="Claude Sonnet 5.5">
+                <span>Claude Sonnet 5.5</span>
+              </div>
+              <div class="pop-i" data-k="mod" data-v="gpt-6.2-sol"><span>gpt-6.2-sol</span></div>
+              <div class="pop-i" data-k="mod" data-v="Gemini 3 Pro"><span>Gemini 3 Pro</span></div>
+              <div class="mp-hint">★ 收藏 1-9 快捷键 · Shift+Click 多模型并行开跑</div>
+            </div>
+            <div class="mp-col">
+              <div class="pop-h">推理强度 <i data-ic="zap"></i></div>
+              <div class="seg" data-k="eff">
+                <button>Low</button><button>Med</button><button class="on">High</button
+                ><button>XHigh</button><button>Max</button><button>UT</button>
+              </div>
+              <div class="pop-h" style="margin-top: 9px">Service Tier</div>
+              <div class="seg" data-k="tier">
+                <button class="on">Standard</button><button>Fast</button>
+              </div>
+              <div class="pop-h" style="margin-top: 9px">交互模式</div>
+              <div class="seg" data-k="mode">
+                <button class="on">Default</button><button>Plan</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 多代理协同 + 双行 AI Review -->
+        <div class="pop" id="p-collab" data-minw="290">
+          <div class="pop-h">多代理协同 <i data-ic="users"></i></div>
+          <div class="mp-row">
+            <b>策略</b>
+            <div class="seg" data-k="cs">
+              <button>Off</button><button class="on">Auto</button><button>Split</button>
+            </div>
+          </div>
+          <div style="padding: 2px 2px 0">
+            <div class="tpl"><i data-ic="users"></i>Gemini-Fable-GPT<i data-ic="chev"></i></div>
+            <div class="tpl-sub">
+              L0 Gemini 协调 · L1 Fable 视觉 · L2 GPT 状态机 — 支持角色覆写与条件路由
+            </div>
+          </div>
+          <div class="pop-h" style="margin-top: 8px">独立 AI Review（双行）</div>
+          <div class="ar">
+            <span class="lbl">设计定稿时</span>
+            <div class="seg" data-k="ar1">
+              <button>Off</button><button class="on">Auto</button><button>Single</button
+              ><button>Deep</button>
+            </div>
+          </div>
+          <div class="ar">
+            <span class="lbl">功能交付前</span>
+            <div class="seg" data-k="ar2">
+              <button>Off</button><button>Auto</button><button>Single</button
+              ><button class="on">Deep</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 运行权限 4 档 -->
+        <div class="pop" id="p-perm" data-minw="230">
+          <div class="pop-h">运行权限 <i data-ic="shield"></i></div>
+          <div class="perm-row on" data-v="Full Access">
+            <span class="perm-dot"></span>
+            <div>
+              <div class="pl">Full Access</div>
+              <div class="pd">全权限 · 工具与出网均免确认</div>
+            </div>
+          </div>
+          <div class="perm-row" data-v="Auto">
+            <span class="perm-dot"></span>
+            <div>
+              <div class="pl">Auto</div>
+              <div class="pd">常规写操作自动 · 高危走审批</div>
+            </div>
+          </div>
+          <div class="perm-row" data-v="Auto-Edit">
+            <span class="perm-dot"></span>
+            <div>
+              <div class="pl">Auto-Edit</div>
+              <div class="pd">自动改文件 · 其余工具自动</div>
+            </div>
+          </div>
+          <div class="perm-row" data-v="Supervised">
+            <span class="perm-dot"></span>
+            <div>
+              <div class="pl">Supervised</div>
+              <div class="pd">每类操作需人工审批</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- @ 提及浮层 -->
+        <div class="pop" id="p-at" data-minw="250">
+          <div class="pop-h">文件 / 目录</div>
+          <div class="pop-i">
+            <i data-ic="file"></i>apps/web/src/components/workspace/UnifiedDockTree.tsx
+          </div>
+          <div class="pop-i">
+            <i data-ic="file"></i>packages/client-runtime/state/workspace-layout.ts
+          </div>
+          <div class="pop-i"><i data-ic="file"></i>docs/cobyte/web-ui-v2-design-spec.zh-CN.md</div>
+          <div class="pop-h" style="margin-top: 6px">其他会话 / 机器</div>
+          <div class="pop-i"><i data-ic="branch"></i>会话 · Phase 1 门禁收口</div>
+          <div class="pop-i"><i data-ic="server"></i>机器 · 远程 vps-2</div>
+        </div>
+
+        <!-- / 斜杠命令浮层 -->
+        <div class="pop" id="p-slash" data-minw="250">
+          <div class="pop-h">斜杠命令</div>
+          <div class="pop-i">
+            <b style="font-weight: 600; width: 52px">/model</b>切换模型 / 推理档位
+          </div>
+          <div class="pop-i"><b style="font-weight: 600; width: 52px">/clear</b>清空上下文</div>
+          <div class="pop-i"><b style="font-weight: 600; width: 52px">/compact</b>压缩历史</div>
+          <div class="pop-i"><b style="font-weight: 600; width: 52px">/side</b>分叉子会话</div>
+          <div class="pop-h" style="margin-top: 6px">触发器</div>
+          <div class="pop-i"><b style="font-weight: 600; width: 52px">$skill</b>调用 Skill</div>
+          <div class="pop-i"><b style="font-weight: 600; width: 52px">#42</b>引用 PR #42</div>
+        </div>
+
+        <!-- Git / 会话检查器微浮层 -->
+        <div class="pop" id="p-git" data-minw="300">
+          <div class="git-sec">
+            <div class="g-l">分支 / 工作树</div>
+            <div class="gbtns">
+              <button class="gbtn"><i data-ic="branch"></i>feat/web-ui-v2</button
+              ><button class="gbtn">切分支</button><button class="gbtn">开 Worktree</button>
+            </div>
+          </div>
+          <div class="git-sec">
+            <div class="g-l">编辑器 / 项目脚本</div>
+            <div class="gbtns">
+              <button class="gbtn"><i data-ic="out"></i>Open in Cursor</button
+              ><button class="gbtn"><i data-ic="out"></i>Open in VS Code</button
+              ><button class="gbtn run"><i data-ic="play"></i>dev</button
+              ><button class="gbtn run"><i data-ic="play"></i>test</button
+              ><button class="gbtn run"><i data-ic="play"></i>build</button>
+            </div>
+          </div>
+          <div class="git-sec">
+            <div class="g-l">Git 快捷</div>
+            <div class="gbtns">
+              <button class="gbtn">Commit</button><button class="gbtn">Push</button
+              ><button class="gbtn"><i data-ic="branch"></i>Create PR</button>
+            </div>
+          </div>
+          <div class="git-sec" style="padding-bottom: 2px">
+            <div class="g-l">子代理血缘 · 任务账单</div>
+            <div class="mini-row">
+              <i data-ic="users" style="font-size: 11px"></i>GPT 状态机 2 项 ✓ · Fable 视觉 ✓<i
+                data-ic="chevr"
+                style="margin-left: auto; font-size: 9px"
+              ></i>
+            </div>
+            <div class="bill" style="margin-top: 5px">
+              <span>Token 41.2k</span><span>$0.36</span><span>任务 3/5</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Layout 菜单 -->
+        <div class="pop menu" id="p-layout" data-minw="230">
+          <div class="mhead">空间预设</div>
+          <div class="mi lay-i on" data-v="underdir">
+            <i data-ic="layout"></i>underdir · 目录+下置终端<span class="k">默认</span
+            ><i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="standard">
+            <i data-ic="layout"></i>standard · 三列+底栏<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="drawer">
+            <i data-ic="menu"></i>drawer · ⌘B 悬浮目录<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="wall">
+            <i data-ic="layout"></i>wall · 2×2 四列盯盘<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="md"></div>
+          <div class="mhead">一键召唤面板</div>
+          <div class="mi lay-i on" data-v="terminal">
+            <i data-ic="terminal"></i>终端<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="diff">
+            <i data-ic="file"></i>Diff 代码变更<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i on" data-v="preview">
+            <i data-ic="globe"></i>内置预览<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="files">
+            <i data-ic="folder"></i>项目文件<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="settings">
+            <i data-ic="sliders"></i>设置 · ⌘,<i class="chk" data-ic="check"></i>
+          </div>
+          <div class="mi lay-i" data-v="plugin">
+            <i data-ic="plug"></i>插件面板<i class="chk" data-ic="check"></i>
+          </div>
+        </div>
+
+        <!-- 会话右键菜单 -->
+        <div class="pop menu" id="m-sess" data-minw="212">
+          <div class="mi"><i data-ic="file"></i>重命名<span class="k">⌘R</span></div>
+          <div class="mi"><i data-ic="zap"></i>智能重新生成标题</div>
+          <div class="mi"><i data-ic="pin"></i>置顶 Pin</div>
+          <div class="mi"><i data-ic="clock"></i>稍后提醒 Snooze</div>
+          <div class="mi"><i data-ic="check"></i>完结 Settle</div>
+          <div class="mi"><i data-ic="branch"></i>在此分支新建</div>
+          <div class="mi"><i data-ic="folder"></i>移动到项目…</div>
+          <div class="md"></div>
+          <div class="mi"><i data-ic="archive"></i>归档 Archive</div>
+          <div class="mi danger"><i data-ic="trash"></i>彻底删除 Delete</div>
+          <div class="mnote">
+            Delete 才彻底删除 · 画布右上角 × 仅收起待命（Park ≠ Destroy），后台继续运行。
+          </div>
+        </div>
+
+        <!-- 新会话环境与工作树选择器（原 V1 BranchToolbar 草稿条的毛玻璃化） -->
+        <div class="pop" id="p-new" data-minw="285">
+          <div class="pop-h">新建会话 · 运行环境与隔离策略</div>
+          <div class="mp-row">
+            <b>执行机器</b>
+            <div class="seg" data-k="env">
+              <button class="on">本机</button><button>远程 VPS</button><button>自动均衡</button>
+            </div>
+          </div>
+          <div class="mp-row">
+            <b>工作区模式</b>
+            <div class="seg" data-k="wt">
+              <button>本地 Local</button><button class="on">独立 Worktree</button>
+            </div>
+          </div>
+          <div class="mp-row">
+            <b>基线分支</b>
+            <div class="sel" style="margin-left: auto">
+              <i data-ic="branch"></i>origin/develop <i data-ic="chev"></i>
+            </div>
+          </div>
+          <div class="mp-hint">
+            新建即作为一等面板并入当前焦点组（按住 Shift+Click 新建直接拆出新并排列）
+          </div>
+        </div>
+
+        <!-- 项目右键菜单 -->
+        <div class="pop menu" id="m-proj" data-minw="180">
+          <div class="mi"><i data-ic="plus"></i>新建会话</div>
+          <div class="mi"><i data-ic="folder"></i>添加子项目</div>
+          <div class="mi"><i data-ic="sliders"></i>项目设置</div>
+          <div class="mi"><i data-ic="pin"></i>置顶项目</div>
+        </div>
+
+        <!-- ⌘K 液态玻璃命令面板 -->
+        <div class="palette" id="pal">
+          <div class="pal-in">
+            <i data-ic="search"></i
+            ><input
+              id="pal-q"
+              placeholder="命令 · 会话 · 布局 · 设置 · /model · $skill · #PR …"
+            /><span class="kkey">⌘K</span>
+          </div>
+          <div class="pal-g">会话</div>
+          <div class="pal-i" data-t="新建会话">
+            <i data-ic="plus"></i>新建会话<span class="kkey">⌘N</span>
+          </div>
+          <div class="pal-i" data-t="切换布局">
+            <i data-ic="layout"></i>切换布局 → standard<span class="kkey">⌘⇧L</span>
+          </div>
+          <div class="pal-i" data-t="打开设置">
+            <i data-ic="sliders"></i>打开设置 · 1 画布 5 分组<span class="kkey">⌘,</span>
+          </div>
+          <div class="pal-g">面板</div>
+          <div class="pal-i" data-t="召唤终端">
+            <i data-ic="terminal"></i>召唤终端面板<span class="kkey">⌘J</span>
+          </div>
+          <div class="pal-i" data-t="切换材质 白昼冰晶">
+            <i data-ic="moon"></i>切换材质 → 白昼冰晶
+          </div>
+          <div class="pal-g">命令</div>
+          <div class="pal-i" data-t="/model">
+            <i data-ic="cpu"></i>/model → Claude Fable 5.2 · High
+          </div>
+          <div class="pal-i" data-t="$skill"><i data-ic="zap"></i>$skill review-gates</div>
+          <div class="pal-i" data-t="#pr"><i data-ic="branch"></i>#PR 42 · 打开 feat/web-ui-v2</div>
+          <div class="pal-none" id="pal-none">没有匹配的命令</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const $ = (s) => document.querySelector(s),
+        $$ = (s) => [...document.querySelectorAll(s)];
+      const stage = $("#stage");
+      /* ---- 1.65px 线性单色 SVG 图标（严禁彩色 Emoji） ---- */
+      const P = {
+        menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+        plus: '<path d="M12 5v14M5 12h14"/>',
+        chev: '<path d="M6 9l6 6 6-6"/>',
+        chevr: '<path d="M9 6l6 6-6 6"/>',
+        x: '<path d="M18 6L6 18M6 6l12 12"/>',
+        search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>',
+        folder:
+          '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
+        terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>',
+        branch:
+          '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+        check: '<path d="M20 6L9 17l-5-5"/>',
+        clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+        cmd: '<path d="M15 4h1a4 4 0 1 1 0 8H9a4 4 0 1 0 0 8h6a4 4 0 1 0 4-4V8a4 4 0 1 0-4-4zM9 4H8a4 4 0 1 0 4 4"/>',
+        layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
+        pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1h1z"/>',
+        archive:
+          '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',
+        trash:
+          '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>',
+        zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+        users:
+          '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16.5 14.5a5.5 5.5 0 0 1 5 5"/>',
+        shield: '<path d="M12 22s7.5-3.6 7.5-9.5V5L12 2 4.5 5v7.5C4.5 18.4 12 22 12 22z"/>',
+        lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+        out: '<path d="M18 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5M14 3h7v7M10 14L21 3"/>',
+        dots: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+        up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+        file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zM14 2v6h6"/>',
+        cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9.5" y="9.5" width="5" height="5"/>',
+        at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.9 7.9"/>',
+        sliders:
+          '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>',
+        globe:
+          '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/>',
+        moon: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/>',
+        star: '<path d="M12 3l2.7 5.7 6.3.8-4.6 4.2 1.2 6.1-5.6-3.1-5.6 3.1 1.2-6.1L3 9.5l6.3-.8L12 3z"/>',
+        play: '<path d="M8 5v14l11-7z"/>',
+        stopsq:
+          '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>',
+        plug: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v5"/>',
+        server:
+          '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+      };
+      function mount(root) {
+        (root || document).querySelectorAll("i[data-ic]").forEach((el) => {
+          if (el.dataset.d) return;
+          el.dataset.d = 1;
+          el.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' +
+            (P[el.dataset.ic] || "") +
+            "</svg>";
+        });
+      }
+      $$("i[data-ic]").forEach((el) => {
+        el.style.display = "inline-flex";
+        el.style.width = "1em";
+        el.style.height = "1em";
+      });
+      mount();
+
+      /* ---- 材质引擎：跟随昼夜（含宿主 :root 变量亮度探测） + 4 款显式 ---- */
+      const mq = matchMedia("(prefers-color-scheme: dark)");
+      function parseLum(c) {
+        let r,
+          g,
+          b,
+          m = c.match(/^#([0-9a-f]{3,8})$/i);
+        if (m) {
+          let h = m[1];
+          if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+          r = parseInt(h.slice(0, 2), 16);
+          g = parseInt(h.slice(2, 4), 16);
+          b = parseInt(h.slice(4, 6), 16);
+        } else {
+          m = c.match(/rgba?\(([^)]+)\)/);
+          if (!m) return null;
+          const p = m[1].split(",");
+          r = parseFloat(p[0]);
+          g = parseFloat(p[1]);
+          b = parseFloat(p[2]);
+          if (p.length === 4 && parseFloat(p[3]) < 0.5) return null;
+        }
+        return isNaN(r) || isNaN(g) || isNaN(b)
+          ? null
+          : (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      }
+      function resolveAuto() {
+        try {
+          const cs = getComputedStyle(document.documentElement);
+          for (const k of ["--background", "--card", "--secondary"]) {
+            const v = cs.getPropertyValue(k).trim();
+            if (!v || v === "transparent") continue;
+            const l = parseLum(v);
+            if (l != null) {
+              if (l < 0.38) return "obsidian-aurora";
+              if (l > 0.6) return "daylight-ice";
+            }
+          }
+          const dt = (document.documentElement.getAttribute("data-theme") || "").toLowerCase();
+          if (dt === "dark") return "obsidian-aurora";
+          if (dt === "light") return "daylight-ice";
+        } catch (e) {}
+        return mq.matches ? "obsidian-aurora" : "daylight-ice";
+      }
+      function setMat(m) {
+        const real = m === "auto" ? resolveAuto() : m;
+        stage.dataset.mat = real;
+        $$(".chip.mat").forEach((c) => c.classList.toggle("on", c.dataset.mat === m));
+        $$("#mat-grid .mat-card").forEach((card) => {
+          const on = card.dataset.matpick === real;
+          card.classList.toggle("on", on);
+          const ck = card.querySelector(".ml i");
+          if (ck) ck.style.visibility = on ? "visible" : "hidden";
+        });
+      }
+      $$(".chip.mat").forEach((c) => c.addEventListener("click", () => setMat(c.dataset.mat)));
+      $$(".mat-card").forEach((c) => c.addEventListener("click", () => setMat(c.dataset.matpick)));
+      mq.addEventListener("change", () => {
+        const cur = $(".chip.mat.on");
+        if (cur && cur.dataset.mat === "auto") setMat("auto");
+      });
+      setMat("auto");
+
+      /* ---- 场景切换 ---- */
+      $$(".chip[data-scene]").forEach((c) =>
+        c.addEventListener("click", () => {
+          $$(".chip[data-scene]").forEach((x) => x.classList.toggle("on", x === c));
+          $$(".scene").forEach((s) =>
+            s.classList.toggle("on", s.classList.contains(c.dataset.scene)),
+          );
+          closeAll();
+        }),
+      );
+
+      /* ---- 浮层定位系统（毛玻璃仅限瞬态浮层） ---- */
+      let bk = $("#bk");
+      function closeAll() {
+        $$(".pop.on,.palette.on").forEach((p) => p.classList.remove("on"));
+        bk.style.display = "none";
+      }
+      function positionPop(el, ax, ay, above) {
+        const s = stage.getBoundingClientRect();
+        el.style.left = "0px";
+        el.style.top = "0px";
+        el.classList.add("on");
+        bk.style.display = "block";
+        const w = el.offsetWidth,
+          h = el.offsetHeight;
+        let L = ax - s.left,
+          T = ay - s.top;
+        L = Math.max(8, Math.min(L, s.width - w - 8));
+        T = above ? Math.max(8, T - h - 8) : Math.min(T, s.height - h - 8);
+        el.style.left = L + "px";
+        el.style.top = T + "px";
+      }
+      function popFromAnchor(el, anchor, above) {
+        const r = anchor.getBoundingClientRect();
+        positionPop(el, r.left, r.bottom, above);
+        if (above)
+          el.style.top =
+            Math.max(8, r.top - stage.getBoundingClientRect().top - el.offsetHeight - 6) + "px";
+      }
+      function popAt(el, x, y, above) {
+        positionPop(el, x, y, above);
+      }
+      bk.addEventListener("click", closeAll);
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeAll();
+      });
+
+      /* 场景① 胶囊浮层 */
+      const cap = { mod: "Opus 5.5", eff: "High", cs: "Auto", ar1: "Auto", ar2: "Deep" };
+      function syncCaps() {
+        $("#caps-model").textContent = cap.mod + " · " + cap.eff;
+        $("#caps-collab").textContent = "Collab · " + cap.cs;
+        $("#caps-perm").textContent = $(".perm-row.on").dataset.v;
+      }
+      $("#btn-model").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-model"), e.currentTarget, true);
+      };
+      $("#btn-collab").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-collab"), e.currentTarget, true);
+      };
+      $("#btn-perm").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-perm"), e.currentTarget, true);
+      };
+      $("#btn-at").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-at"), e.currentTarget, true);
+      };
+      $("#btn-slash").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-slash"), e.currentTarget, true);
+      };
+      $("#btn-git").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-git"), e.currentTarget, false);
+      };
+      $("#btn-sess-more").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#m-sess"), e.currentTarget, false);
+      };
+      $("#btn-new1").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-new"), e.currentTarget, false);
+      };
+      $("#btn-proj1").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#m-proj"), e.currentTarget, false);
+      };
+      $("#btn-layout1").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-layout"), e.currentTarget, false);
+      };
+      $("#btn-layout2").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-layout"), e.currentTarget, false);
+      };
+      $("#btn-k1").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        openPalette();
+      };
+      $("#btn-k2").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        openPalette();
+      };
+      $("#btn-demo-lay").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#p-layout"), $("#btn-layout2"), false);
+      };
+      $("#btn-demo-sess").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#m-sess"), e.currentTarget, false);
+      };
+      $("#btn-demo-proj").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        popFromAnchor($("#m-proj"), e.currentTarget, false);
+      };
+      $("#btn-demo-cmd").onclick = (e) => {
+        e.stopPropagation();
+        closeAll();
+        openPalette();
+      };
+      document.addEventListener("click", (e) => {
+        const mi = e.target.closest("#p-model .pop-i");
+        if (mi) {
+          const k = mi.dataset.k,
+            v = mi.dataset.v;
+          mi.parentElement
+            .querySelectorAll(".pop-i")
+            .forEach((x) => x.classList.toggle("on", x === mi));
+          if (k === "mod") cap.mod = v;
+          if (k === "eff") cap.eff = v;
+          syncCaps();
+        }
+        const seg = e.target.closest(".seg button");
+        if (seg) {
+          const s = seg.parentElement;
+          const k = s.dataset.k;
+          s.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === seg));
+          const v = seg.textContent;
+          if (k === "eff")
+            cap.eff =
+              {
+                Low: "Low",
+                Med: "Medium",
+                High: "High",
+                XHigh: "XHigh",
+                Max: "Max",
+                UT: "Ultrathink",
+              }[v] || v;
+          if (k === "cs") cap.cs = v;
+          if (k === "ar1") cap.ar1 = v;
+          if (k === "ar2") cap.ar2 = v;
+          if (k === "tier") cap.tier = v;
+          if (k === "mode") cap.mode = v;
+          if (k && k.startsWith("ar"))
+            $("#caps-collab").textContent = "Collab · " + cap.cs + " · " + cap.ar2;
+          syncCaps();
+        }
+        const pr = e.target.closest(".perm-row");
+        if (pr) {
+          $$(".perm-row").forEach((x) => x.classList.toggle("on", x === pr));
+          cap.perm = pr.dataset.v;
+          syncCaps();
+        }
+        const li = e.target.closest(".lay-i");
+        if (li) {
+          const head = li.previousElementSibling;
+          if (li.classList.contains("lay-i")) {
+            const sib = [...li.parentElement.children].filter(
+              (x) => x.classList === li.classList && x.classList.contains("lay-i"),
+            );
+            if (sib.length > 5) {
+              sib.forEach((x) => x.classList.remove("on"));
+              li.classList.add("on");
+            } else li.classList.toggle("on");
+          }
+        }
+        if (e.target.closest(".q-menu span")) {
+          e.preventDefault();
+        }
+      });
+      /* 模型搜索过滤 */
+      $("#mp-q").addEventListener("input", (e) => {
+        const q = e.target.value.toLowerCase();
+        $$("#p-model .mp-col:nth-child(2) .pop-i").forEach(
+          (it) => (it.style.display = !q || it.textContent.toLowerCase().includes(q) ? "" : "none"),
+        );
+      });
+      /* 审批缎带：倒计时 + 就地消隐（不弹窗打断隔壁列） */
+      let ttl = 582;
+      setInterval(() => {
+        ttl--;
+        if (ttl < 0) ttl = 599;
+        const m = String(Math.floor(ttl / 60)).padStart(2, "0"),
+          s = String(ttl % 60).padStart(2, "0");
+        const t = $("#rb-t");
+        if (t) t.textContent = m + ":" + s;
+      }, 1000);
+      $("#rb-yes").onclick = () => {
+        $("#ribbon").classList.add("gone");
+      };
+      $("#rb-no").onclick = () => {
+        $("#ribbon").classList.add("gone");
+      };
+      /* 动态主按钮：插队 ⇄ 停止 ■ */
+      $("#btn-send").onclick = function () {
+        const stop = this.dataset.stop === "1";
+        this.dataset.stop = stop ? "" : "1";
+        this.innerHTML = stop
+          ? '<i data-ic="up"></i><span>插队</span>'
+          : '<i data-ic="stopsq"></i><span>停止</span>';
+        mount(this);
+      };
+      /* 右键菜单（会话行 / 项目行） */
+      function ctx(e, menuId) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAll();
+        positionPop($("#" + menuId), e.clientX, e.clientY, e.clientY < window.innerHeight / 2);
+        if (e.currentTarget.dataset.v) {
+          $("#" + menuId).dataset.v = e.currentTarget.dataset.v;
+        }
+      }
+      $$(".sess-row").forEach((r) => r.addEventListener("contextmenu", (e) => ctx(e, "m-sess")));
+      $$(".proj-row").forEach((r) => r.addEventListener("contextmenu", (e) => ctx(e, "m-proj")));
+      /* ⌘K 面板 */
+      function openPalette() {
+        closeAll();
+        const p = $("#pal");
+        p.classList.add("on");
+        bk.style.display = "block";
+        p.style.left = "";
+        p.style.top = "";
+        setTimeout(() => $("#pal-q").focus(), 30);
+      }
+      $("#pal-q").addEventListener("input", (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        let n = 0;
+        $$("#pal .pal-i").forEach((it) => {
+          const ok =
+            !q ||
+            it.dataset.t.toLowerCase().includes(q) ||
+            it.textContent.toLowerCase().includes(q);
+          it.style.display = ok ? "" : "none";
+          if (ok) n++;
+        });
+        $$("#pal .pal-g").forEach((g) => {
+          g.style.display = "none";
+          let sib = g.nextElementSibling;
+          while (sib && sib.classList.contains("pal-i") && sib.style.display !== "none") {
+            g.style.display = "";
+            sib = sib.nextElementSibling;
+          }
+        });
+        $("#pal-none").style.display = n ? "none" : "block";
+      });
+      $$(".sw").forEach((s) =>
+        s.addEventListener("click", (e) => {
+          e.stopPropagation();
+          s.classList.toggle("on");
+        }),
+      );
+      $$(".scope button").forEach((b) =>
+        b.addEventListener("click", () => {
+          $$(".scope button").forEach((x) => x.classList.toggle("on", x === b));
+        }),
+      );
+      /* 场景③ 设置：分组切换 + ⌘, 实时过滤 + 材质卡片联动 */
+      let setG = "all";
+      $$("#set-tabs button").forEach((b) =>
+        b.addEventListener("click", () => {
+          $("#set-tabs button");
+          $$("#set-tabs button").forEach((x) => x.classList.toggle("on", x === b));
+          setG = b.dataset.g;
+          applySet();
+        }),
+      );
+      $("#set-q").addEventListener("input", applySet);
+      function applySet() {
+        const q = $("#set-q").value.trim().toLowerCase();
+        const g = q ? "all" : setG;
+        $$(".sgroup").forEach((sg) => {
+          const rows = $$("#set-body .sgroup");
+          sg.style.display = g === "all" || sg.dataset.g === g ? "" : "none";
+        });
+        $$(".srow").forEach((r) => {
+          const inG = g === "all" || r.dataset.g === g;
+          const inQ = !q || r.textContent.toLowerCase().includes(q);
+          r.style.display = inG && inQ ? "" : "none";
+        });
+        $$(".sgroup").forEach((sg) => {
+          sg.style.display = g === "all" || sg.dataset.g === g ? "" : "none";
+        });
+      }
+    </script>
+  </body>
+</html>

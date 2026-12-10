@@ -1,0 +1,1637 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CoByte V2 · 零标题栏无铬拖拽 × Unity 全自由合页/通宽/浮窗引擎</title>
+    <style>
+      :root {
+        --ui-font:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+          "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+        --ui-mono:
+          "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: var(--ui-font);
+        color: var(--foreground, #e5e7eb);
+        -webkit-font-smoothing: antialiased;
+        letter-spacing: -0.012em;
+        user-select: none;
+      }
+      svg.sf {
+        width: 13px;
+        height: 13px;
+        flex-shrink: 0;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .root {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      /* Host-Adaptive Switcher Rows */
+      .ctrl-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 7px;
+        border-radius: 11px;
+        background: var(--secondary, rgba(128, 128, 140, 0.16));
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.22));
+      }
+      .grp {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 3px;
+        align-items: center;
+      }
+      .c-lbl {
+        font-size: 10.8px;
+        font-weight: 700;
+        color: var(--muted-foreground, #9ca3af);
+        padding: 0 4px;
+      }
+      .btn-chip {
+        padding: 4.5px 8.5px;
+        border-radius: 7px;
+        border: none;
+        background: transparent;
+        color: var(--muted-foreground, #9ca3af);
+        font-family: var(--ui-font);
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition:
+          background 0.14s,
+          color 0.14s;
+      }
+      .btn-chip.on {
+        background: var(--primary, #2563eb);
+        color: var(--primary-foreground, #ffffff);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+      }
+      .seam-toggle {
+        padding: 4.5px 8.5px;
+        border-radius: 7px;
+        border: 1px solid var(--border, rgba(128, 128, 140, 0.26));
+        background: var(--card, rgba(255, 255, 255, 0.08));
+        color: var(--foreground, #fff);
+        font-family: var(--ui-font);
+        font-size: 10.8px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      /* ==================== 552px MACOS A-SHELL GLASS STAGE ==================== */
+      .stage {
+        position: relative;
+        height: 552px;
+        border-radius: 20px;
+        overflow: hidden;
+        --ink: #161b26;
+        --ink-2: rgba(22, 27, 38, 0.64);
+        --ink-3: rgba(22, 27, 38, 0.38);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --ok: #16a34a;
+      }
+
+      .wallpaper {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        background: linear-gradient(138deg, #ffe2cf 0%, #ffd8ec 34%, #d0e6ff 68%, #c9f7ea 100%);
+      }
+      .orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(32px);
+      }
+      .o1 {
+        width: 420px;
+        height: 420px;
+        top: -90px;
+        left: -60px;
+        background: radial-gradient(circle, rgba(255, 130, 82, 0.88) 0%, transparent 70%);
+      }
+      .o2 {
+        width: 440px;
+        height: 440px;
+        top: -75px;
+        right: -70px;
+        background: radial-gradient(circle, rgba(66, 148, 255, 0.86) 0%, transparent 70%);
+      }
+      .o3 {
+        width: 400px;
+        height: 400px;
+        bottom: -100px;
+        left: 20%;
+        background: radial-gradient(circle, rgba(160, 114, 255, 0.78) 0%, transparent 70%);
+      }
+      .o4 {
+        width: 360px;
+        height: 360px;
+        bottom: -75px;
+        right: 4%;
+        background: radial-gradient(circle, rgba(40, 210, 170, 0.82) 0%, transparent 70%);
+      }
+      .grain {
+        position: absolute;
+        inset: 0;
+        opacity: 0.03;
+        pointer-events: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+      }
+
+      /* Paradigm-A Outer Translucent Aurora Glass Frame */
+      .a-window {
+        position: absolute;
+        top: 10px;
+        left: 12px;
+        right: 12px;
+        bottom: 40px;
+        z-index: 2;
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.36);
+        backdrop-filter: blur(32px) saturate(200%);
+        -webkit-backdrop-filter: blur(32px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.94),
+          inset 0 -1px 1px rgba(255, 255, 255, 0.34),
+          0 24px 55px rgba(35, 48, 85, 0.22);
+        padding: 7px 9px 9px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .win-topbar {
+        height: 28px;
+        flex-shrink: 0;
+        padding: 0 6px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        color: var(--ink);
+      }
+      .lights {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .lights i {
+        width: 11.5px;
+        height: 11.5px;
+        border-radius: 50%;
+        display: block;
+        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.5);
+      }
+      .lr {
+        background: radial-gradient(circle at 35% 30%, #ff8e88, #ff5f57 65%);
+      }
+      .ly {
+        background: radial-gradient(circle at 35% 30%, #ffe07d, #febc2e 65%);
+      }
+      .lg {
+        background: radial-gradient(circle at 35% 30%, #6be892, #28c840 65%);
+      }
+
+      .top-hint-pill {
+        padding: 2.5px 12px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.5);
+        font-size: 10.6px;
+        font-weight: 600;
+        color: var(--ink-2);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        max-width: 440px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .top-hint-pill.float-armed {
+        background: rgba(37, 99, 235, 0.22);
+        color: var(--accent);
+        box-shadow: inset 0 0 0 1.5px var(--accent);
+      }
+      .top-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .glass-pill {
+        padding: 2.5px 9px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.56);
+        font-size: 10.3px;
+        font-weight: 600;
+        color: var(--ink);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--ok);
+      }
+
+      /* ==================== DOCK ARENA ==================== */
+      .dock-arena {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+        border-radius: 14px;
+        overflow: hidden;
+        transition:
+          background 0.18s ease,
+          box-shadow 0.18s ease;
+      }
+      .dock-arena.tonal-seamless {
+        background: #ffffff;
+        box-shadow: 0 6px 24px rgba(35, 50, 95, 0.09);
+      }
+      .dock-arena.soft-pads {
+        background: transparent;
+        box-shadow: none;
+      }
+
+      .split-box {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+      .split-row {
+        flex-direction: row;
+      }
+      .split-col {
+        flex-direction: column;
+      }
+
+      .seam {
+        flex-shrink: 0;
+        position: relative;
+        z-index: 8;
+        transition:
+          width 0.18s ease,
+          height 0.18s ease;
+      }
+      .tonal-seamless .seam-row {
+        width: 0px;
+      }
+      .tonal-seamless .seam-col {
+        height: 0px;
+      }
+      .tonal-seamless .seam-row::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -5px;
+        width: 10px;
+        cursor: col-resize;
+      }
+      .tonal-seamless .seam-col::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: -5px;
+        height: 10px;
+        cursor: row-resize;
+      }
+      .soft-pads .seam-row {
+        width: 7px;
+        cursor: col-resize;
+      }
+      .soft-pads .seam-col {
+        height: 7px;
+        cursor: row-resize;
+      }
+      .seam::after {
+        content: "";
+        position: absolute;
+        border-radius: 99px;
+        background: rgba(37, 99, 235, 0.65);
+        box-shadow: 0 0 10px rgba(37, 99, 235, 0.5);
+        opacity: 0;
+        transition: opacity 0.14s;
+        pointer-events: none;
+      }
+      .seam-row::after {
+        top: 8%;
+        bottom: 8%;
+        left: -1px;
+        width: 2.5px;
+      }
+      .soft-pads .seam-row::after {
+        left: 2.2px;
+      }
+      .seam-col::after {
+        left: 8%;
+        right: 8%;
+        top: -1px;
+        height: 2.5px;
+      }
+      .soft-pads .seam-col::after {
+        top: 2.2px;
+      }
+      .seam.dragging::after,
+      .seam:hover::after {
+        opacity: 1;
+      }
+
+      /* ==================== ZERO-TITLEBAR PURE SURFACE PANEL GROUP ==================== */
+      /* NO gray header strip! 100% unbroken pure surface from top edge to bottom edge! */
+      .panel-group {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        min-width: 95px;
+        min-height: 75px;
+        overflow: hidden;
+        background: var(--pg-bg);
+        transition:
+          border-radius 0.18s ease,
+          background 0.18s ease,
+          box-shadow 0.18s ease;
+      }
+      .soft-pads .panel-group {
+        border-radius: 13px;
+        background: var(--pg-glass-bg);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        box-shadow:
+          inset 0 1.2px 0 rgba(255, 255, 255, 0.95),
+          0 6px 18px rgba(35, 50, 95, 0.08);
+      }
+      .tone-0 {
+        --pg-bg: #ffffff;
+        --pg-glass-bg: rgba(255, 255, 255, 0.9);
+      }
+      .tone-1 {
+        --pg-bg: #f3f6fc;
+        --pg-glass-bg: rgba(245, 248, 255, 0.84);
+      }
+      .tone-2 {
+        --pg-bg: #eaf0fa;
+        --pg-glass-bg: rgba(238, 244, 253, 0.82);
+      }
+
+      .pg-body {
+        flex: 1;
+        min-height: 0;
+        padding: 18px 16px 13px;
+        overflow-y: auto;
+        font-size: 11.5px;
+        color: var(--ink);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      /* ==================== 3 ZERO-TITLEBAR HANDLE STYLES (NO TEXT TITLES, NO GRAY BAR!) ==================== */
+
+      /* STYLE 1: iPadOS Split-View Micro Dots / Short Bar (Top-Center, 0 text, expands icon capsule on hover!) */
+      .ipad-grip-wrap {
+        position: absolute;
+        top: 6px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 15;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      .ipad-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 7px;
+        border-radius: 99px;
+        cursor: grab;
+        transition: background 0.15s;
+      }
+      .ipad-dots:hover {
+        background: rgba(37, 99, 235, 0.08);
+      }
+      .id-pill {
+        height: 4px;
+        width: 6px;
+        border-radius: 99px;
+        background: rgba(22, 27, 38, 0.16);
+        transition:
+          width 0.16s,
+          background 0.16s;
+        cursor: pointer;
+      }
+      .id-pill.on {
+        width: 20px;
+        background: rgba(22, 27, 38, 0.3);
+      }
+      .ipad-dots:hover .id-pill.on {
+        background: var(--accent);
+      }
+
+      /* Floating Icon-Only Glass Micro-Dock (Appears cleanly on hover over dots or in Hover-HUD mode!) */
+      .icon-micro-dock {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px 4px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.82);
+        backdrop-filter: blur(18px) saturate(190%);
+        -webkit-backdrop-filter: blur(18px) saturate(190%);
+        box-shadow:
+          0 6px 18px rgba(25, 40, 80, 0.14),
+          inset 0 1px 0 #fff,
+          0 0 0 0.5px rgba(22, 27, 38, 0.07);
+      }
+      .ipad-grip-wrap .icon-micro-dock {
+        margin-top: 2px;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-3px) scale(0.96);
+        transition:
+          opacity 0.14s ease,
+          transform 0.14s ease;
+      }
+      .ipad-grip-wrap:hover .icon-micro-dock {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0) scale(1);
+      }
+
+      .im-btn {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        display: grid;
+        place-items: center;
+        cursor: grab;
+        transition:
+          background 0.12s,
+          color 0.12s;
+      }
+      .im-btn.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .im-btn:hover {
+        background: rgba(37, 99, 235, 0.16);
+        color: var(--accent);
+      }
+      .im-sep {
+        width: 1px;
+        height: 11px;
+        background: rgba(22, 27, 38, 0.09);
+        margin: 0 1px;
+      }
+
+      /* STYLE 2: QuickTime PiP Auto-Hide Hover Capsule (100% invisible at rest! Zero pixels at rest!) */
+      .handle-hover .ipad-grip-wrap {
+        left: auto;
+        right: 9px;
+        top: 8px;
+        transform: none;
+      }
+      .handle-hover .ipad-dots {
+        display: none;
+      }
+      .handle-hover .ipad-grip-wrap .icon-micro-dock {
+        margin-top: 0;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(-2px);
+      }
+      .handle-hover .panel-group:hover .ipad-grip-wrap .icon-micro-dock,
+      .handle-hover .float-win:hover .ipad-grip-wrap .icon-micro-dock {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+      }
+      .handle-hover .pg-body {
+        padding-top: 15px;
+      }
+
+      /* STYLE 3: Side Edge Vertical Micro-Pills (Zero top footprint, vertical margin rail + Alt-drag anywhere!) */
+      .handle-side .ipad-grip-wrap {
+        top: 12px;
+        left: auto;
+        right: 7px;
+        transform: none;
+      }
+      .handle-side .ipad-dots {
+        flex-direction: column;
+        padding: 5px 3px;
+        gap: 5px;
+      }
+      .handle-side .id-pill {
+        width: 4px;
+        height: 6px;
+      }
+      .handle-side .id-pill.on {
+        width: 4px;
+        height: 16px;
+      }
+      .handle-side .ipad-grip-wrap .icon-micro-dock {
+        position: absolute;
+        right: 18px;
+        top: 0;
+        margin-top: 0;
+      }
+      .handle-side .pg-body {
+        padding-top: 15px;
+        padding-right: 22px;
+      }
+
+      /* ==================== CHROMELESS TEAR-OFF FLOATING GLASS WINDOW ==================== */
+      .float-win {
+        position: absolute;
+        z-index: 40;
+        border-radius: 15px;
+        background: rgba(255, 255, 255, 0.8);
+        backdrop-filter: blur(28px) saturate(200%);
+        -webkit-backdrop-filter: blur(28px) saturate(200%);
+        box-shadow:
+          inset 0 1.5px 1px #ffffff,
+          0 22px 50px rgba(22, 34, 68, 0.26),
+          0 4px 14px rgba(22, 34, 68, 0.1);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        cursor: move;
+      }
+      .float-win .pg-body {
+        cursor: default;
+      }
+      .float-resize {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        width: 13px;
+        height: 13px;
+        cursor: nwse-resize;
+        opacity: 0.4;
+      }
+
+      /* ==================== MAGNETIC DROP OVERLAY & GHOST ==================== */
+      .drop-ind {
+        position: absolute;
+        z-index: 60;
+        pointer-events: none;
+        border-radius: 11px;
+        background: rgba(37, 99, 235, 0.2);
+        backdrop-filter: blur(6px);
+        box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.76);
+        display: grid;
+        place-items: center;
+        color: #1e40af;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .tear-ghost {
+        position: fixed;
+        z-index: 9999;
+        pointer-events: none;
+        padding: 6px 12px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.88);
+        backdrop-filter: blur(18px);
+        box-shadow:
+          0 14px 32px rgba(25, 40, 80, 0.25),
+          inset 0 1px 0 #fff;
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      /* ==================== CLEAN SELF-SPEAKING CONTENT (NEEDS ZERO TITLEBAR!) ==================== */
+      .row-item {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 9px;
+        border-radius: 8.5px;
+        color: var(--ink-2);
+        font-weight: 500;
+      }
+      .row-item.on {
+        background: rgba(37, 99, 235, 0.1);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .pill-tag {
+        margin-left: auto;
+        font-size: 9.5px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 99px;
+        background: rgba(37, 99, 235, 0.11);
+        color: var(--accent);
+      }
+      .msg-prompt {
+        padding: 7px 12px;
+        border-radius: 11px;
+        background: rgba(37, 99, 235, 0.08);
+        color: #1e3a8a;
+        font-weight: 600;
+        font-size: 11.8px;
+        width: fit-content;
+        max-width: 96%;
+      }
+      .msg-doc {
+        font-size: 12.2px;
+        line-height: 1.64;
+        color: var(--ink-2);
+      }
+      .msg-doc strong {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .msg-doc code {
+        font-family: var(--ui-mono);
+        font-size: 10.8px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .mini-input {
+        margin-top: auto;
+        padding: 7px 8px 7px 12px;
+        border-radius: 11px;
+        background: rgba(22, 27, 38, 0.042);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.2px;
+        color: var(--ink-3);
+      }
+      .code-clean {
+        font-family: var(--ui-mono);
+        font-size: 10.4px;
+        line-height: 1.6;
+        padding: 8px 10px;
+        border-radius: 9px;
+        background: rgba(22, 27, 38, 0.042);
+        white-space: pre;
+        overflow-x: auto;
+      }
+      .sim-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10px;
+        color: var(--ink-3);
+        font-weight: 600;
+        padding: 2px 4px;
+      }
+      .sim-phone {
+        flex: 1;
+        min-height: 95px;
+        margin: 0 auto;
+        width: min(172px, 90%);
+        border-radius: 15px;
+        background: linear-gradient(155deg, #2563eb 0%, #7c3aed 100%);
+        color: #fff;
+        padding: 18px 12px 12px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        box-shadow: 0 10px 24px rgba(37, 99, 235, 0.22);
+        text-align: center;
+      }
+
+      .foot-bar {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        bottom: 6px;
+        height: 28px;
+        z-index: 5;
+        border-radius: 9px;
+        padding: 0 12px;
+        background: rgba(255, 255, 255, 0.72);
+        backdrop-filter: blur(18px);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10.5px;
+        color: var(--ink-2);
+      }
+      .foot-bar b {
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <svg style="display: none" aria-hidden="true">
+      <symbol id="u-hier" viewBox="0 0 24 24">
+        <line x1="4" y1="6" x2="20" y2="6" />
+        <line x1="8" y1="12" x2="20" y2="12" />
+        <line x1="8" y1="18" x2="16" y2="18" />
+        <circle cx="4.5" cy="12" r="1" />
+        <circle cx="4.5" cy="18" r="1" />
+      </symbol>
+      <symbol id="u-scene" viewBox="0 0 24 24">
+        <path
+          d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5c-1.3 0-2.5-.3-3.6-.9L4 19.5l1.4-4.4A7.5 7.5 0 1 1 20 11.5z"
+        />
+      </symbol>
+      <symbol id="u-insp" viewBox="0 0 24 24">
+        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 3 14 8 19 8" />
+        <line x1="9" y1="13" x2="15" y2="13" />
+      </symbol>
+      <symbol id="u-game" viewBox="0 0 24 24">
+        <rect x="3" y="6" width="18" height="12" rx="4" />
+        <line x1="8" y1="10" x2="8" y2="14" />
+        <line x1="6" y1="12" x2="10" y2="12" />
+        <circle cx="15.5" cy="11" r="1" />
+        <circle cx="17.5" cy="13" r="1" />
+      </symbol>
+      <symbol id="u-proj" viewBox="0 0 24 24">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      </symbol>
+      <symbol id="u-cons" viewBox="0 0 24 24">
+        <polyline points="5 8 10 12 5 16" />
+        <line x1="12" y1="16" x2="19" y2="16" />
+      </symbol>
+      <symbol id="u-float" viewBox="0 0 24 24">
+        <rect x="4" y="8" width="12" height="12" rx="2" />
+        <path d="M10 4h10v10" />
+        <line x1="14" y1="10" x2="20" y2="4" />
+      </symbol>
+      <symbol id="u-up" viewBox="0 0 24 24">
+        <line x1="12" y1="18" x2="12" y2="6" />
+        <polyline points="7 11 12 6 17 11" />
+      </symbol>
+    </svg>
+
+    <div class="root">
+      <!-- Row 1: 3 Zero-Titlebar Handle Modes -->
+      <div class="ctrl-bar">
+        <div class="grp">
+          <span class="c-lbl">去标题栏手柄：</span>
+          <button class="btn-chip on" data-hmode="ipad">① iPadOS 顶部微点 (— • •)</button>
+          <button class="btn-chip" data-hmode="hover">② 画中画全隐身 (移入右上角浮现)</button>
+          <button class="btn-chip" data-hmode="side">③ 侧缘微点 + Alt 任意处直拖</button>
+        </div>
+      </div>
+
+      <!-- Row 2: Plain-Language Panel Seam Comparison + Unity Layout Presets -->
+      <div class="ctrl-bar">
+        <div class="grp">
+          <span class="c-lbl">分屏接缝对比：</span>
+          <button class="btn-chip on" data-bmode="hybrid">★ 智能呼吸缝 (平时紧贴·拖时露缝)</button>
+          <button class="btn-chip" data-bmode="seamless">紧贴拼色 (一整张纸)</button>
+          <button class="btn-chip" data-bmode="pads">留玻璃细缝 (独立圆角卡)</button>
+        </div>
+        <div class="grp">
+          <span class="c-lbl">Layout ▾</span>
+          <button class="btn-chip on" data-preset="shot1">图1 合页+浮窗</button>
+          <button class="btn-chip" data-preset="shot2">图2 顶底通宽</button>
+          <button class="btn-chip" data-preset="standard">四区</button>
+          <button class="btn-chip" data-preset="zen">双区</button>
+        </div>
+      </div>
+
+      <div class="stage handle-ipad" id="stage">
+        <div class="wallpaper">
+          <div class="orb o1"></div>
+          <div class="orb o2"></div>
+          <div class="orb o3"></div>
+          <div class="orb o4"></div>
+          <div class="grain"></div>
+        </div>
+
+        <div class="a-window">
+          <header class="win-topbar">
+            <div class="lights"><i class="lr"></i><i class="ly"></i><i class="lg"></i></div>
+            <div class="top-hint-pill" id="float-drop-pill">
+              <svg class="sf"><use href="#u-float" /></svg>
+              <span>零标题栏纯净画布 · 抓微点/图标合页分屏，拖至此松手即变独立悬浮窗</span>
+            </div>
+            <div class="top-right">
+              <span class="glass-pill"><b class="live-dot"></b>7000K</span>
+              <span class="glass-pill">⇄ V1</span>
+            </div>
+          </header>
+
+          <main class="dock-arena tonal-seamless" id="arena"></main>
+        </div>
+
+        <div class="foot-bar" id="foot-bar">
+          <span
+            ><b>① iPadOS 顶部微点</b>：100% 砍掉灰底标签栏与废话标题，仅留
+            <code>4px</code> 无字微点（点圆点切合页，悬停出纯图标）</span
+          >
+          <span>按住 <b>Alt</b> 任意处直拖</span>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        var stage = document.getElementById("stage");
+        var arena = document.getElementById("arena");
+        var footBar = document.getElementById("foot-bar");
+        var floatDropPill = document.getElementById("float-drop-pill");
+        var boundaryMode = "hybrid";
+
+        function syncArenaSeamClass(isDraggingNow) {
+          var showPads = boundaryMode === "pads" || (boundaryMode === "hybrid" && isDraggingNow);
+          arena.className = "dock-arena " + (showPads ? "soft-pads" : "tonal-seamless");
+        }
+
+        var PANELS = {
+          stage: {
+            icon: "u-scene",
+            label: "主对话",
+            html:
+              '<div class="msg-prompt">那条带文字的灰底标签标题栏是最丑的部分，多出来个标题很影响感官！</div>' +
+              '<p class="msg-doc">一眼命中要害！对话一看就是对话、终端一看就是终端，顶上再顶一条浏览器文件夹式的灰底标题栏纯粹是视觉污染。<br><br>现在<strong>整条灰底标签栏和文字标题已 100% 砍掉</strong>——整张白纸从顶角到底角干干净净，同时<strong>丝毫不减 Unity 自由拖拽</strong>：<br>• <strong>多面板合页时</strong>：化作顶部仅 <code>4px</code> 薄的 iPadOS 无字微点 <code>— • •</code>（点圆点秒切，鼠标移上去才浮出纯图标小药丸）；<br>• <strong>切到顶排「② 画中画全隐身」</strong>：平时连这根 <code>4px</code> 微点都完全隐形，画面 100% 纯净无一物！</p>' +
+              '<div class="mini-input"><span>输入指令，/ 命令 或 @ 文件…</span><span style="width:22px;height:22px;border-radius:7px;background:var(--accent);color:#fff;display:grid;place-items:center"><svg class="sf" style="width:11px;height:11px"><use href="#u-up"/></svg></span></div>',
+          },
+          hierarchy: {
+            icon: "u-hier",
+            label: "会话列表",
+            html:
+              '<div class="row-item on"><svg class="sf"><use href="#u-scene"/></svg><span>无标题栏纯净画布</span><span class="pill-tag">运行中</span></div>' +
+              '<div class="row-item"><svg class="sf"><use href="#u-game"/></svg><span>iOS 远程全功能舱</span><span class="pill-tag">7000K</span></div>' +
+              '<div class="row-item"><svg class="sf"><use href="#u-insp"/></svg><span>三频道自动更新</span></div>',
+          },
+          inspector: {
+            icon: "u-insp",
+            label: "Diff 审阅",
+            html:
+              '<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700"><span>ChromelessPod.tsx</span><span style="color:#16a34a">+42 -29</span></div>' +
+              '<div class="code-clean"><span style="color:#be123c">- &lt;TabHeaderBar title="主对话 Stage"/&gt;</span>\n<span style="color:#15803d">+ &lt;MicroGrabDots iconOnlyOnHover /&gt;</span>\n<span style="color:#15803d">+ // 0px header bar, 100% pure sheet</span></div>',
+          },
+          preview: {
+            icon: "u-game",
+            label: "实时预览",
+            html:
+              '<div class="sim-bar"><span>1080 × 2400</span><span>0.35x ▾</span></div>' +
+              '<div class="sim-phone"><b style="font-size:11.5px">Pure Glass Stage</b><span style="font-size:9.8px;opacity:0.88">无顶栏遮挡！移到顶部微横杠（或按住 Alt 任意处）即可拖到最顶缘通宽停靠</span></div>',
+          },
+          project: {
+            icon: "u-proj",
+            label: "项目目录",
+            html:
+              '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+              '<span class="row-item"><svg class="sf"><use href="#u-proj"/></svg>apps/web/src/v2</span>' +
+              '<span class="row-item"><svg class="sf"><use href="#u-proj"/></svg>client-runtime</span>' +
+              '<span class="row-item"><svg class="sf"><use href="#u-proj"/></svg>plugins/</span></div>',
+          },
+          console: {
+            icon: "u-cons",
+            label: "终端",
+            html: '<div class="code-clean">$ vp run dev --port 5173\n<span style="color:#15803d">✓ 无框浮窗 · 抓微点或 Alt 拖回分屏</span></div>',
+          },
+        };
+
+        var rootTree = null;
+        var floats = [];
+        var zSeed = 45;
+        var uidCounter = 1;
+        function uid(p) {
+          return p + "_" + ++uidCounter;
+        }
+
+        var PRESETS = {
+          shot1: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "row",
+              ratio: 0.62,
+              a: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["stage", "hierarchy", "inspector"],
+                active: "stage",
+              },
+              b: { type: "group", id: uid("g"), tabs: ["preview", "project"], active: "preview" },
+            };
+            floats = [
+              {
+                id: uid("f"),
+                tabs: ["console"],
+                active: "console",
+                x: 416,
+                y: 236,
+                w: 232,
+                h: 112,
+                z: ++zSeed,
+              },
+            ];
+          },
+          shot2: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "col",
+              ratio: 0.3,
+              a: { type: "group", id: uid("g"), tabs: ["preview"], active: "preview" },
+              b: {
+                type: "split",
+                id: uid("s"),
+                dir: "col",
+                ratio: 0.73,
+                a: {
+                  type: "split",
+                  id: uid("s"),
+                  dir: "row",
+                  ratio: 0.64,
+                  a: { type: "group", id: uid("g"), tabs: ["stage", "hierarchy"], active: "stage" },
+                  b: { type: "group", id: uid("g"), tabs: ["inspector"], active: "inspector" },
+                },
+                b: { type: "group", id: uid("g"), tabs: ["console", "project"], active: "console" },
+              },
+            };
+            floats = [];
+          },
+          standard: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "row",
+              ratio: 0.23,
+              a: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["hierarchy", "project"],
+                active: "hierarchy",
+              },
+              b: {
+                type: "split",
+                id: uid("s"),
+                dir: "row",
+                ratio: 0.6,
+                a: { type: "group", id: uid("g"), tabs: ["stage"], active: "stage" },
+                b: {
+                  type: "split",
+                  id: uid("s"),
+                  dir: "col",
+                  ratio: 0.56,
+                  a: {
+                    type: "group",
+                    id: uid("g"),
+                    tabs: ["inspector", "preview"],
+                    active: "inspector",
+                  },
+                  b: { type: "group", id: uid("g"), tabs: ["console"], active: "console" },
+                },
+              },
+            };
+            floats = [];
+          },
+          zen: function () {
+            rootTree = {
+              type: "split",
+              id: uid("s"),
+              dir: "row",
+              ratio: 0.24,
+              a: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["hierarchy", "project"],
+                active: "hierarchy",
+              },
+              b: {
+                type: "group",
+                id: uid("g"),
+                tabs: ["stage", "inspector", "console", "preview"],
+                active: "stage",
+              },
+            };
+            floats = [];
+          },
+        };
+
+        function totalDockedTabs(n) {
+          if (!n) return 0;
+          return n.type === "group" ? n.tabs.length : totalDockedTabs(n.a) + totalDockedTabs(n.b);
+        }
+
+        function removePanelEverywhere(panelKey) {
+          function prune(n) {
+            if (!n) return null;
+            if (n.type === "group") {
+              var i = n.tabs.indexOf(panelKey);
+              if (i !== -1) {
+                n.tabs.splice(i, 1);
+                if (n.tabs.length === 0) return null;
+                if (n.active === panelKey) n.active = n.tabs[0];
+              }
+              return n;
+            }
+            n.a = prune(n.a);
+            n.b = prune(n.b);
+            if (!n.a) return n.b;
+            if (!n.b) return n.a;
+            return n;
+          }
+          rootTree = prune(rootTree);
+          floats = floats.filter(function (f) {
+            var i = f.tabs.indexOf(panelKey);
+            if (i !== -1) f.tabs.splice(i, 1);
+            if (f.tabs.length === 0) return false;
+            if (f.active === panelKey) f.active = f.tabs[0];
+            return true;
+          });
+        }
+
+        function insertIntoGroup(node, targetId, panelKey, zone) {
+          if (!node) return { type: "group", id: uid("g"), tabs: [panelKey], active: panelKey };
+          if (node.type === "group") {
+            if (node.id !== targetId) return node;
+            if (zone === "center") {
+              if (node.tabs.indexOf(panelKey) === -1) node.tabs.push(panelKey);
+              node.active = panelKey;
+              return node;
+            }
+            var fresh = { type: "group", id: uid("g"), tabs: [panelKey], active: panelKey };
+            var isRow = zone === "left" || zone === "right";
+            var first = zone === "left" || zone === "top" ? fresh : node;
+            var second = zone === "left" || zone === "top" ? node : fresh;
+            return {
+              type: "split",
+              id: uid("s"),
+              dir: isRow ? "row" : "col",
+              ratio: 0.5,
+              a: first,
+              b: second,
+            };
+          }
+          node.a = insertIntoGroup(node.a, targetId, panelKey, zone);
+          node.b = insertIntoGroup(node.b, targetId, panelKey, zone);
+          return node;
+        }
+
+        function dockAtRootEdge(panelKey, edge) {
+          var fresh = { type: "group", id: uid("g"), tabs: [panelKey], active: panelKey };
+          if (!rootTree) {
+            rootTree = fresh;
+            return;
+          }
+          var isRow = edge === "root-left" || edge === "root-right";
+          var isFirst = edge === "root-left" || edge === "root-top";
+          rootTree = {
+            type: "split",
+            id: uid("s"),
+            dir: isRow ? "row" : "col",
+            ratio: isFirst ? 0.28 : 0.72,
+            a: isFirst ? fresh : rootTree,
+            b: isFirst ? rootTree : fresh,
+          };
+        }
+
+        function tearOffToFloat(panelKey) {
+          if (
+            totalDockedTabs(rootTree) <= 1 &&
+            rootTree &&
+            rootTree.type === "group" &&
+            rootTree.tabs.indexOf(panelKey) !== -1
+          )
+            return;
+          removePanelEverywhere(panelKey);
+          var rect = arena.getBoundingClientRect();
+          floats.push({
+            id: uid("f"),
+            tabs: [panelKey],
+            active: panelKey,
+            x: Math.max(20, rect.width - 255),
+            y: 60,
+            w: 232,
+            h: 130,
+            z: ++zSeed,
+          });
+          render();
+        }
+
+        /* Build Zero-Titlebar Micro-Handle (iPadOS dots + hover icon-only glass pill!) */
+        function buildChromelessHandle(holder, isFloat) {
+          var wrap = document.createElement("div");
+          wrap.className = "ipad-grip-wrap";
+
+          /* 1) Ultra-minimal 4px iPadOS pill + dots (zero text!) */
+          var dots = document.createElement("div");
+          dots.className = "ipad-dots";
+          holder.tabs.forEach(function (k) {
+            var d = document.createElement("span");
+            d.className = "id-pill" + (holder.active === k ? " on" : "");
+            d.title = PANELS[k].label + "（点按切换 · 按住拖动）";
+            d.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+              if (holder.active !== k) {
+                holder.active = k;
+                render();
+              }
+              beginUnityDrag(e, k, holder.id, isFloat);
+            });
+            dots.appendChild(d);
+          });
+          dots.addEventListener("pointerdown", function (e) {
+            e.stopPropagation();
+            beginUnityDrag(e, holder.active, holder.id, isFloat);
+          });
+          wrap.appendChild(dots);
+
+          /* 2) Icon-only frosted micro-capsule (only appears on hover, ZERO verbose text!) */
+          var dock = document.createElement("div");
+          dock.className = "icon-micro-dock";
+          holder.tabs.forEach(function (k) {
+            var b = document.createElement("button");
+            b.className = "im-btn" + (holder.active === k ? " on" : "");
+            b.title = PANELS[k].label + "（点击切换 · 按住揪出拖动）";
+            b.innerHTML = '<svg class="sf"><use href="#' + PANELS[k].icon + '"/></svg>';
+            b.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+              if (holder.active !== k) {
+                holder.active = k;
+                render();
+              }
+              beginUnityDrag(e, k, holder.id, isFloat);
+            });
+            dock.appendChild(b);
+          });
+
+          var sep = document.createElement("span");
+          sep.className = "im-sep";
+          dock.appendChild(sep);
+
+          var actBtn = document.createElement("button");
+          actBtn.className = "im-btn";
+          if (!isFloat) {
+            actBtn.title = "撕成独立无框悬浮窗";
+            actBtn.innerHTML =
+              '<svg class="sf" style="width:11.5px;height:11.5px"><use href="#u-float"/></svg>';
+            actBtn.addEventListener("click", function (e) {
+              e.stopPropagation();
+              tearOffToFloat(holder.active);
+            });
+          } else {
+            actBtn.title = "停靠回右侧";
+            actBtn.textContent = "↙";
+            actBtn.style.fontSize = "11px";
+            actBtn.addEventListener("click", function (e) {
+              e.stopPropagation();
+              var key = holder.active;
+              removePanelEverywhere(key);
+              dockAtRootEdge(key, "root-right");
+              render();
+            });
+          }
+          dock.appendChild(actBtn);
+          wrap.appendChild(dock);
+          return wrap;
+        }
+
+        function render() {
+          arena.innerHTML = "";
+          var toneSeq = 0;
+          if (rootTree)
+            arena.appendChild(
+              buildDOM(rootTree, function (g) {
+                if (g.active === "stage") return "tone-0";
+                toneSeq = (toneSeq % 2) + 1;
+                return "tone-" + toneSeq;
+              }),
+            );
+          floats.forEach(function (f) {
+            arena.appendChild(buildFloatDOM(f));
+          });
+        }
+
+        function buildDOM(node, pickTone) {
+          if (node.type === "group") {
+            var el = document.createElement("section");
+            el.className = "panel-group " + pickTone(node);
+            el.dataset.groupId = node.id;
+            el.style.flex = "1 1 0%";
+
+            /* Alt + Drag ANYWHERE inside panel grabs it directly (Raycast / Aerospace power move!) */
+            el.addEventListener("pointerdown", function (e) {
+              if (e.altKey) {
+                e.preventDefault();
+                beginUnityDrag(e, node.active, node.id, false);
+              }
+            });
+
+            el.appendChild(buildChromelessHandle(node, false));
+
+            var body = document.createElement("div");
+            body.className = "pg-body";
+            body.innerHTML = PANELS[node.active].html;
+            el.appendChild(body);
+            return el;
+          }
+
+          var box = document.createElement("div");
+          box.className = "split-box " + (node.dir === "row" ? "split-row" : "split-col");
+          var domA = buildDOM(node.a, pickTone);
+          var domB = buildDOM(node.b, pickTone);
+          domA.style.flex = node.ratio + " 1 0%";
+          domB.style.flex = 1 - node.ratio + " 1 0%";
+
+          var seam = document.createElement("div");
+          seam.className = "seam " + (node.dir === "row" ? "seam-row" : "seam-col");
+          seam.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            seam.classList.add("dragging");
+            var rect = box.getBoundingClientRect();
+            function mv(ev) {
+              var r =
+                node.dir === "row"
+                  ? (ev.clientX - rect.left) / Math.max(1, rect.width)
+                  : (ev.clientY - rect.top) / Math.max(1, rect.height);
+              node.ratio = Math.max(0.16, Math.min(0.84, r));
+              domA.style.flex = node.ratio + " 1 0%";
+              domB.style.flex = 1 - node.ratio + " 1 0%";
+            }
+            function up() {
+              seam.classList.remove("dragging");
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+
+          box.appendChild(domA);
+          box.appendChild(seam);
+          box.appendChild(domB);
+          return box;
+        }
+
+        function buildFloatDOM(f) {
+          var w = document.createElement("div");
+          w.className = "float-win";
+          w.style.left = f.x + "px";
+          w.style.top = f.y + "px";
+          w.style.width = f.w + "px";
+          w.style.height = f.h + "px";
+          w.style.zIndex = f.z;
+          w.addEventListener("pointerdown", function (e) {
+            f.z = ++zSeed;
+            w.style.zIndex = f.z;
+            if (e.altKey) {
+              e.preventDefault();
+              beginUnityDrag(e, f.active, f.id, true);
+              return;
+            }
+            if (e.target.closest(".ipad-grip-wrap") || e.target.closest(".float-resize")) return;
+            /* Dragging background of floating glass card moves (x, y) effortlessly without needing a titlebar! */
+            var sx = e.clientX - f.x,
+              sy = e.clientY - f.y;
+            function mv(ev) {
+              f.x = Math.max(4, Math.min(arena.clientWidth - f.w - 4, ev.clientX - sx));
+              f.y = Math.max(4, Math.min(arena.clientHeight - f.h - 4, ev.clientY - sy));
+              w.style.left = f.x + "px";
+              w.style.top = f.y + "px";
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+
+          w.appendChild(buildChromelessHandle(f, true));
+
+          var body = document.createElement("div");
+          body.className = "pg-body";
+          body.innerHTML = PANELS[f.active].html;
+          w.appendChild(body);
+
+          var rz = document.createElement("svg");
+          rz.className = "float-resize";
+          rz.setAttribute("viewBox", "0 0 12 12");
+          rz.innerHTML =
+            '<line x1="10" y1="3" x2="3" y2="10" stroke="currentColor" stroke-width="1.4"/><line x1="10" y1="7" x2="7" y2="10" stroke="currentColor" stroke-width="1.4"/>';
+          rz.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var sw = f.w,
+              sh = f.h,
+              sx = e.clientX,
+              sy = e.clientY;
+            function mv(ev) {
+              f.w = Math.max(175, Math.min(arena.clientWidth - f.x, sw + ev.clientX - sx));
+              f.h = Math.max(105, Math.min(arena.clientHeight - f.y, sh + ev.clientY - sy));
+              w.style.width = f.w + "px";
+              w.style.height = f.h + "px";
+            }
+            function up() {
+              window.removeEventListener("pointermove", mv);
+              window.removeEventListener("pointerup", up);
+            }
+            window.addEventListener("pointermove", mv);
+            window.addEventListener("pointerup", up);
+          });
+          w.appendChild(rz);
+          return w;
+        }
+
+        function beginUnityDrag(startEv, panelKey, sourceId, fromFloat) {
+          startEv.preventDefault();
+          var sx = startEv.clientX,
+            sy = startEv.clientY;
+          var activeDrag = false,
+            ghost = null,
+            ind = null,
+            dropPlan = null;
+
+          function clearInd() {
+            if (ind && ind.parentNode) ind.parentNode.removeChild(ind);
+            ind = null;
+            floatDropPill.classList.remove("float-armed");
+          }
+
+          function onMove(ev) {
+            if (!activeDrag && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) {
+              if (!fromFloat && totalDockedTabs(rootTree) <= 1) return;
+              activeDrag = true;
+              syncArenaSeamClass(true);
+              ghost = document.createElement("div");
+              ghost.className = "tear-ghost";
+              ghost.innerHTML =
+                '<svg class="sf"><use href="#' +
+                PANELS[panelKey].icon +
+                '"/></svg><span>' +
+                PANELS[panelKey].label +
+                "</span>";
+              document.body.appendChild(ghost);
+            }
+            if (!activeDrag) return;
+            ghost.style.left = ev.clientX + 12 + "px";
+            ghost.style.top = ev.clientY + 10 + "px";
+
+            var pillRect = floatDropPill.getBoundingClientRect();
+            if (ev.clientY <= pillRect.bottom + 4) {
+              clearInd();
+              floatDropPill.classList.add("float-armed");
+              dropPlan = { kind: "float" };
+              return;
+            }
+
+            var aRect = arena.getBoundingClientRect();
+            if (
+              ev.clientX < aRect.left ||
+              ev.clientX > aRect.right ||
+              ev.clientY < aRect.top ||
+              ev.clientY > aRect.bottom
+            ) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            var EDGE_BAND = 16;
+            var rootZone = null;
+            if (ev.clientY - aRect.top < EDGE_BAND) rootZone = "root-top";
+            else if (aRect.bottom - ev.clientY < EDGE_BAND) rootZone = "root-bottom";
+            else if (ev.clientX - aRect.left < EDGE_BAND) rootZone = "root-left";
+            else if (aRect.right - ev.clientX < EDGE_BAND) rootZone = "root-right";
+
+            if (rootZone) {
+              clearInd();
+              ind = document.createElement("div");
+              ind.className = "drop-ind";
+              var rCfg = {
+                "root-top": {
+                  top: "4px",
+                  left: "4px",
+                  right: "4px",
+                  height: "26%",
+                  text: "⤒ 顶栏 100% 通宽停靠",
+                },
+                "root-bottom": {
+                  bottom: "4px",
+                  left: "4px",
+                  right: "4px",
+                  height: "26%",
+                  text: "⤓ 底栏 100% 通宽停靠",
+                },
+                "root-left": {
+                  top: "4px",
+                  bottom: "4px",
+                  left: "4px",
+                  width: "24%",
+                  text: "← 左栏全高通顶",
+                },
+                "root-right": {
+                  top: "4px",
+                  bottom: "4px",
+                  right: "4px",
+                  width: "24%",
+                  text: "右栏全高通顶 →",
+                },
+              }[rootZone];
+              Object.assign(ind.style, rCfg);
+              ind.textContent = rCfg.text;
+              arena.appendChild(ind);
+              dropPlan = { kind: "root", edge: rootZone };
+              return;
+            }
+
+            var hit = document.elementFromPoint(ev.clientX, ev.clientY);
+            var pg = hit && hit.closest ? hit.closest(".panel-group") : null;
+            if (!pg) {
+              clearInd();
+              dropPlan = null;
+              return;
+            }
+
+            var gid = pg.dataset.groupId;
+            var gRect = pg.getBoundingClientRect();
+            var rx = (ev.clientX - gRect.left) / Math.max(1, gRect.width);
+            var ry = (ev.clientY - gRect.top) / Math.max(1, gRect.height);
+            var m = Math.min(rx, 1 - rx, ry, 1 - ry);
+            var zone =
+              m > 0.23
+                ? "center"
+                : m === rx
+                  ? "left"
+                  : m === 1 - rx
+                    ? "right"
+                    : m === ry
+                      ? "top"
+                      : "bottom";
+
+            if (!fromFloat && gid === sourceId) {
+              if (pg.querySelectorAll(".im-btn").length <= 2 || zone === "center") {
+                clearInd();
+                dropPlan = null;
+                return;
+              }
+            }
+
+            clearInd();
+            ind = document.createElement("div");
+            ind.className = "drop-ind";
+            var pCfg = {
+              left: { top: "6px", bottom: "6px", left: "6px", width: "46%", text: "← 拆为左分栏" },
+              right: {
+                top: "6px",
+                bottom: "6px",
+                right: "6px",
+                width: "46%",
+                text: "拆为右分栏 →",
+              },
+              top: { top: "6px", left: "6px", right: "6px", height: "46%", text: "↑ 拆为上分栏" },
+              bottom: {
+                bottom: "6px",
+                left: "6px",
+                right: "6px",
+                height: "46%",
+                text: "↓ 拆为下分栏",
+              },
+              center: {
+                top: "6px",
+                bottom: "6px",
+                left: "6px",
+                right: "6px",
+                text: "⊕ 无框合页进此区域",
+              },
+            }[zone];
+            Object.assign(ind.style, pCfg);
+            ind.textContent = pCfg.text;
+            pg.appendChild(ind);
+            dropPlan = { kind: "group", targetId: gid, zone: zone };
+          }
+
+          function onUp() {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+            clearInd();
+            syncArenaSeamClass(false);
+            if (!activeDrag || !dropPlan) return;
+            if (dropPlan.kind === "float") {
+              tearOffToFloat(panelKey);
+            } else if (dropPlan.kind === "root") {
+              removePanelEverywhere(panelKey);
+              dockAtRootEdge(panelKey, dropPlan.edge);
+              render();
+            } else if (dropPlan.kind === "group") {
+              removePanelEverywhere(panelKey);
+              rootTree = insertIntoGroup(rootTree, dropPlan.targetId, panelKey, dropPlan.zone);
+              render();
+            }
+          }
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        }
+
+        /* Handle Mode Switcher */
+        var H_CAPTIONS = {
+          ipad: [
+            "<b>① iPadOS 顶部微点</b>：100% 砍掉灰底标签栏与废话标题，仅留 <code>4px</code> 无字微点（点圆点切合页，悬停出纯图标）",
+            "按住 <b>Alt</b> 任意处直拖",
+          ],
+          hover: [
+            "<b>② 画中画全隐身</b>：静态时<b>连 4px 微点都完全消失（100% 纯白纸零杂质）</b>，鼠标移入右上角才浮现晶莹纯图标胶囊",
+            "移入面板右上角体验",
+          ],
+          side: [
+            "<b>③ 侧缘微点 + Alt 直拖</b>：顶部 100% 留白无一物，合页指示退至右缘竖排微点，按住 <b>Alt</b> 任意处整块拎走",
+            "极致留白键盘流",
+          ],
+        };
+        document.querySelectorAll("[data-hmode]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            document.querySelectorAll("[data-hmode]").forEach(function (x) {
+              x.classList.toggle("on", x === b);
+            });
+            var m = b.dataset.hmode;
+            stage.className = "stage handle-" + m;
+            footBar.innerHTML =
+              "<span>" + H_CAPTIONS[m][0] + "</span><span>" + H_CAPTIONS[m][1] + "</span>";
+          });
+        });
+
+        document.querySelectorAll("[data-preset]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            document.querySelectorAll("[data-preset]").forEach(function (x) {
+              x.classList.toggle("on", x === btn);
+            });
+            PRESETS[btn.dataset.preset]();
+            render();
+          });
+        });
+
+        var B_CAPTIONS = {
+          hybrid: [
+            "<b>★ 智能呼吸缝</b>：平时写代码看字时<b>紧贴成一整张纸不碎</b>；鼠标按住拖动的那一瞬间<b>自动退开 7px 露出彩透毛玻璃磁吸缝</b>，松手丝滑贴合",
+            "兼顾整洁与液态玻璃",
+          ],
+          seamless: [
+            "<b>紧贴拼色（一整张纸）</b>：面板之间 0 缝隙 0 分割线，靠<b>纯白 #FFF 与极淡冰蓝 #F3F6FC</b> 自然分区——拆 4~5 块也绝不显得碎",
+            "看久了眼睛最舒服",
+          ],
+          pads: [
+            "<b>留玻璃细缝（独立圆角卡）</b>：每个分屏面板自带独立圆角，中间留 7px 毛玻璃透光缝——<b>玻璃感更强，但拆多块时圆角变多</b>",
+            "可点「四区」对比观感",
+          ],
+        };
+        document.querySelectorAll("[data-bmode]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            document.querySelectorAll("[data-bmode]").forEach(function (x) {
+              x.classList.toggle("on", x === btn);
+            });
+            boundaryMode = btn.dataset.bmode;
+            syncArenaSeamClass(false);
+            footBar.innerHTML =
+              "<span>" +
+              B_CAPTIONS[boundaryMode][0] +
+              "</span><span>" +
+              B_CAPTIONS[boundaryMode][1] +
+              "</span>";
+          });
+        });
+
+        PRESETS.shot1();
+        syncArenaSeamClass(false);
+        render();
+      })();
+    </script>
+  </body>
+</html>
