@@ -1,0 +1,26 @@
+[Unit]
+Description=CoByte Internal Release Relay
+Documentation=https://github.com/kaku1210/CoByte
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cobyte-relay
+Group=cobyte-relay
+WorkingDirectory=/opt/cobyte-internal-release-relay
+# Store only SHA-256 digests (INTERNAL_RELAY_*_SHA256*) in this file—never plaintext tokens.
+EnvironmentFile=/etc/cobyte-internal-release-relay.env
+ExecStart=/usr/bin/node /opt/cobyte-internal-release-relay/server.mjs
+Restart=on-failure
+RestartSec=5
+
+# Sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cobyte-internal-release-relay
+
+[Install]
+WantedBy=multi-user.target

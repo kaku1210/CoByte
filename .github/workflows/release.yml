@@ -26,19 +26,27 @@ on:
         description: "Source branch for Beta or Internal. Dispatch from the repository default branch."
         required: false
         type: string
+      publish_feed:
+        description: "Publish signed Beta/Internal build to the online update feed (auto: true for main/develop/release/*, false for other branches; false: unsigned isolated build without signing environment access)."
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
       version:
-        description: "Stable version override (for example 1.2.3). Defaults to the version the latest nightly previewed."
+        description: "Stable release version (for example 1.2.3). Required for manual stable dispatch; builds the current default branch HEAD."
         required: false
         type: string
 
-# Serialize nightlies (scheduled and manual) so overlapping runs cannot build
-# the same commit twice or publish out of order. Stable tag releases get their
-# own group so a nightly never blocks them. Running publishers are never
-# canceled, and queue: max keeps every pending run instead of the default
-# newest-wins single slot, so a queued stable tag can never be silently
-# dropped. Automatic nightlies recheck the release gap after leaving the queue.
+# Serialize overlapping runs per channel so runs cannot build the same commit
+# twice or publish out of order. Stable tag releases get their own group so
+# branch/preview runs never block them. Running publishers are never canceled,
+# and queue: max keeps every pending run instead of the default newest-wins
+# single slot, so a queued stable tag can never be silently dropped.
 concurrency:
-  group: release-${{ inputs.channel == 'beta' && 'beta' || inputs.channel == 'internal' && 'internal' || (github.event_name == 'schedule' || inputs.channel == 'nightly' || inputs.channel == 'preview') && 'nightly' || 'stable' }}
+  group: release-${{ inputs.channel == 'beta' && 'beta' || inputs.channel == 'internal' && 'internal' || inputs.channel == 'preview' && 'preview' || 'stable' }}
   cancel-in-progress: false
   queue: max
 
@@ -53,18 +61,22 @@ jobs:
   resolve_branch_build:
     name: Resolve Beta or Internal source
     if: github.repository == 'kaku1210/CoByte' && github.event_name == 'workflow_dispatch' && (inputs.channel == 'beta' || inputs.channel == 'internal')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       ref: ${{ steps.source.outputs.ref }}
       branch: ${{ steps.source.outputs.branch }}
       version: ${{ steps.source.outputs.version }}
+      database_migration: ${{ steps.source.outputs.database_migration }}
+      trusted_source_ref: ${{ steps.source.outputs.trusted_source_ref }}
+      publish_feed: ${{ steps.source.outputs.publish_feed }}
     steps:
       - id: source
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           SOURCE_BRANCH: ${{ inputs.source_branch }}
           CHANNEL: ${{ inputs.channel }}
+          PUBLISH_FEED: ${{ inputs.publish_feed }}
         with:
           script: |
             if (context.ref !== 'refs/heads/' + context.payload.repository.default_branch) {
@@ -73,6 +85,30 @@ jobs:
             const branch = process.env.SOURCE_BRANCH.trim();
             if (!branch) throw new Error('Select a source_branch for this channel.');
             const { data: source } = await github.rest.repos.getBranch({ ...context.repo, branch });
+            const trustedSourceRef =
+              /^(?:main|develop|release\/[^\s]+)$/.test(source.name) &&
+              !source.name.includes('..');
+            const requestedPublishFeed = (process.env.PUBLISH_FEED || 'auto').trim().toLowerCase();
+            let publishFeed = false;
+            if (requestedPublishFeed === 'true') {
+              if (!trustedSourceRef) {
+                throw new Error(
+                  `publish_feed=true requires a trusted source_branch (main, develop, or release/*); got '${source.name}'.`,
+                );
+              }
+              publishFeed = true;
+            } else if (requestedPublishFeed === 'false') {
+              publishFeed = false;
+            } else if (requestedPublishFeed === 'auto') {
+              publishFeed = trustedSourceRef;
+              if (!trustedSourceRef) {
+                core.notice(
+                  `Source branch '${source.name}' is outside trusted release branches (main, develop, release/*); running unsigned isolated build (publish_feed=false) without signing environment access.`,
+                );
+              }
+            } else {
+              throw new Error(`Invalid publish_feed value: '${requestedPublishFeed}'.`);
+            }
             const ref = source.commit.sha;
             const { data: manifest } = await github.rest.repos.getContent({
               ...context.repo,
@@ -82,16 +118,37 @@ jobs:
             const base = JSON.parse(Buffer.from(manifest.content, 'base64').toString()).version;
             const parts = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(base);
             if (!parts) throw new Error('Invalid source desktop package version.');
+            const { data: migrationsFile } = await github.rest.repos.getContent({
+              ...context.repo,
+              path: 'apps/server/src/persistence/Migrations.ts',
+              ref,
+            });
+            const migrationsSource = Buffer.from(migrationsFile.content, 'base64').toString('utf8');
+            const entriesMatch = /const\s+migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as\s+const/.exec(migrationsSource);
+            let databaseMigration = 0;
+            if (entriesMatch && entriesMatch[1]) {
+              for (const match of entriesMatch[1].matchAll(/\[\s*(\d+)\s*,\s*"[^"]+"\s*,/g)) {
+                const id = Number.parseInt(match[1], 10);
+                if (Number.isInteger(id) && id > databaseMigration) databaseMigration = id;
+              }
+            }
+            if (databaseMigration <= 0) {
+              throw new Error('Could not resolve head databaseMigration from apps/server/src/persistence/Migrations.ts.');
+            }
             const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
             const version = [parts[1], parts[2], Number(parts[3]) + 1].join('.') +
               '-' + process.env.CHANNEL + '.' + day + '.' + context.runNumber;
             core.setOutput('ref', ref);
             core.setOutput('branch', source.name);
             core.setOutput('version', version);
+            core.setOutput('database_migration', String(databaseMigration));
+            core.setOutput('trusted_source_ref', String(trustedSourceRef));
+            core.setOutput('publish_feed', String(publishFeed));
 
   build_branch_desktop:
     name: Build ${{ inputs.channel }} desktop (${{ matrix.platform }} ${{ matrix.arch }})
     needs: [resolve_branch_build]
+    if: needs.resolve_branch_build.result == 'success' && needs.resolve_branch_build.outputs.trusted_source_ref == 'true' && needs.resolve_branch_build.outputs.publish_feed == 'true'
     environment: desktop-${{ inputs.channel }}-build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 70
@@ -106,42 +163,42 @@ jobs:
               platform: mac,
               arch: arm64,
               target: dmg,
-              runner: blacksmith-12vcpu-macos-26,
+              runner: macos-15,
               rust: aarch64-apple-darwin,
             }
           - {
               platform: mac,
               arch: x64,
               target: dmg,
-              runner: blacksmith-12vcpu-macos-26,
+              runner: macos-15-intel,
               rust: x86_64-apple-darwin,
             }
           - {
               platform: linux,
               arch: x64,
               target: AppImage,
-              runner: blacksmith-16vcpu-ubuntu-2404,
+              runner: ubuntu-24.04,
               rust: x86_64-unknown-linux-gnu,
             }
           - {
               platform: linux,
               arch: arm64,
               target: AppImage,
-              runner: blacksmith-16vcpu-ubuntu-2404-arm,
+              runner: ubuntu-24.04-arm,
               rust: aarch64-unknown-linux-gnu,
             }
           - {
               platform: win,
               arch: x64,
               target: nsis,
-              runner: blacksmith-16vcpu-ubuntu-2404,
+              runner: windows-2025,
               rust: x86_64-pc-windows-msvc,
             }
           - {
               platform: win,
               arch: arm64,
               target: nsis,
-              runner: blacksmith-16vcpu-ubuntu-2404,
+              runner: windows-2025,
               rust: aarch64-pc-windows-msvc,
             }
     steps:
@@ -178,15 +235,24 @@ jobs:
             sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
           fi
 
-      - name: Install cargo-xwin
+      - name: Install Azure Trusted Signing module
         if: matrix.platform == 'win'
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-xwin@0.23.1
+        shell: pwsh
+        env:
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+        run: |
+          if (-not $env:AZURE_TRUSTED_SIGNING_ENDPOINT) {
+            Write-Host "::error::AZURE_TRUSTED_SIGNING_ENDPOINT is required when publish_feed=true so online Beta/Internal Windows installers are Authenticode signed."
+            exit 1
+          }
+          if (-not (Get-Module -ListAvailable -Name TrustedSigning)) {
+            Install-Module -Name TrustedSigning -Repository PSGallery -Force -Scope CurrentUser
+          }
 
-      - name: Cross-compile Windows resource monitor
+      - name: Build Windows resource monitor
         if: matrix.platform == 'win'
-        run: cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust }}"
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust }}"
 
       - name: Package desktop
         shell: bash
@@ -194,25 +260,153 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ needs.resolve_branch_build.outputs.version }}
           SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
+          COBYTE_DESKTOP_UPDATE_REPOSITORY: ${{ vars.COBYTE_DESKTOP_UPDATE_REPOSITORY || github.repository }}
           # Optional Beta JSON feed override; defaults to this repository's update-feed/beta.json release asset.
           COBYTE_DESKTOP_BETA_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_BETA_UPDATE_URL }}
-          # Externally provisioned GitHub Environment/Repository variables for the protected Internal relay (BLOCKED until configured).
+          # Unified Internal Relay base URL (auto-derives explicit update/feed URLs when overrides are unset).
+          COBYTE_INTERNAL_RELEASE_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL }}
           COBYTE_DESKTOP_INTERNAL_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_URL }}
           COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL }}
           COBYTE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ matrix.platform == 'win' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
+          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
         run: |
           set -euo pipefail
-          if [[ "$CHANNEL" == "internal" ]]; then
-            : "${COBYTE_DESKTOP_INTERNAL_UPDATE_URL:?Configure the protected Internal updater base URL.}"
+          if [[ -n "${COBYTE_INTERNAL_RELEASE_URL:-}" ]]; then
+            internal_base="${COBYTE_INTERNAL_RELEASE_URL%/}"
+            if [[ -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_URL:-}" ]]; then
+              export COBYTE_DESKTOP_INTERNAL_UPDATE_URL="$internal_base"
+            fi
+            if [[ -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL:-}" ]]; then
+              export COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL="$internal_base/internal.json"
+            fi
           fi
-          vp run dist:desktop:artifact \
-            --platform "${{ matrix.platform }}" \
-            --target "${{ matrix.target }}" \
-            --arch "${{ matrix.arch }}" \
-            --build-version "$VERSION" \
-            --channel "$CHANNEL" \
-            --source-branch "$SOURCE_BRANCH" \
+          if [[ "$CHANNEL" == "internal" ]]; then
+            if [[ -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_URL:-}" && -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL:-}" ]]; then
+              echo "::error::Configure COBYTE_INTERNAL_RELEASE_URL (or COBYTE_DESKTOP_INTERNAL_UPDATE_URL) for Internal channel builds." >&2
+              exit 1
+            fi
+          fi
+
+          has_all() {
+            for value in "$@"; do
+              if [[ -z "$value" ]]; then
+                return 1
+              fi
+            done
+            return 0
+          }
+
+          args=(
+            --platform "${{ matrix.platform }}"
+            --target "${{ matrix.target }}"
+            --arch "${{ matrix.arch }}"
+            --build-version "$VERSION"
+            --channel "$CHANNEL"
+            --source-branch "$SOURCE_BRANCH"
             --output-dir branch-artifacts
+          )
+
+          mac_signed=false
+          if [[ "${{ matrix.platform }}" == "mac" ]]; then
+            if ! has_all "${CSC_LINK:-}" "${CSC_KEY_PASSWORD:-}" "${APPLE_API_KEY:-}" "${APPLE_API_KEY_ID:-}" "${APPLE_API_ISSUER:-}"; then
+              echo "::error::Developer ID signing and notarization credentials are required when publish_feed=true for Beta/Internal macOS releases." >&2
+              exit 1
+            fi
+            key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+            trap 'rm -f "$key_path"' EXIT
+            (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
+            export APPLE_API_KEY="$key_path"
+            if has_all "${APPLE_TEAM_ID:-}" "${MACOS_PROVISIONING_PROFILE:-}"; then
+              profile_path="$RUNNER_TEMP/cobyte.provisionprofile"
+              printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
+              security cms -D -i "$profile_path" >/dev/null
+              export COBYTE_APPLE_TEAM_ID="$APPLE_TEAM_ID"
+              export COBYTE_MACOS_PROVISIONING_PROFILE="$profile_path"
+            fi
+            echo "macOS signing enabled."
+            mac_signed=true
+            args+=(--signed)
+          elif [[ "${{ matrix.platform }}" == "win" ]]; then
+            if ! has_all \
+              "${AZURE_TENANT_ID:-}" \
+              "${AZURE_CLIENT_ID:-}" \
+              "${AZURE_CLIENT_SECRET:-}" \
+              "${AZURE_TRUSTED_SIGNING_ENDPOINT:-}" \
+              "${AZURE_TRUSTED_SIGNING_ACCOUNT_NAME:-}" \
+              "${AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME:-}" \
+              "${AZURE_TRUSTED_SIGNING_PUBLISHER_NAME:-}"; then
+              echo "::error::Azure Trusted Signing credentials are required when publish_feed=true so online Beta/Internal Windows installers pass Authenticode verification." >&2
+              exit 1
+            fi
+            echo "Windows signing enabled (Azure Trusted Signing)."
+            args+=(--signed)
+          fi
+
+          vp run dist:desktop:artifact "${args[@]}"
+
+          if [[ "$mac_signed" == "true" ]]; then
+            dmg="$GITHUB_WORKSPACE/branch-artifacts/CoByte-${VERSION}-${{ matrix.arch }}.dmg"
+            mount="$(mktemp -d "$RUNNER_TEMP/cobyte-dmg.XXXXXXXX")"
+            trap 'hdiutil detach "$mount" >/dev/null || true; rm -f "$key_path"' EXIT
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+            shopt -s nullglob
+            apps=("$mount"/*.app)
+            if (( ${#apps[@]} != 1 )); then
+              echo '::error::Expected exactly one app in the signed DMG.' >&2
+              exit 1
+            fi
+            codesign --verify --deep --strict "${apps[0]}"
+            xcrun stapler validate "${apps[0]}"
+          fi
+
+      - name: Verify Windows Authenticode signature
+        if: matrix.platform == 'win'
+        shell: pwsh
+        env:
+          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
+        run: |
+          $expectedPublisher = ($env:AZURE_TRUSTED_SIGNING_PUBLISHER_NAME ?? '').Trim()
+          if (-not $expectedPublisher) {
+            Write-Host "::error::AZURE_TRUSTED_SIGNING_PUBLISHER_NAME must be configured to verify signed Windows installers."
+            exit 1
+          }
+          $installers = Get-ChildItem -Path "branch-artifacts" -Filter "*.exe" -File
+          if (-not $installers -or $installers.Count -eq 0) {
+            Write-Host "::error::No Windows NSIS .exe installer found in branch-artifacts for Authenticode verification."
+            exit 1
+          }
+          $expectedCn = $expectedPublisher -replace '^CN=\s*', ''
+          $cnPattern = '(?:^|,\s*)CN="?' + [regex]::Escape($expectedCn) + '"?(?:,|$)'
+          foreach ($installer in $installers) {
+            $sig = Get-AuthenticodeSignature -FilePath $installer.FullName
+            if ($sig.Status -ne 'Valid') {
+              Write-Host "::error::Authenticode signature verification failed for $($installer.Name): Status=$($sig.Status) ($($sig.StatusMessage))"
+              exit 1
+            }
+            if (-not $sig.SignerCertificate) {
+              Write-Host "::error::Authenticode signature for $($installer.Name) has no signer certificate."
+              exit 1
+            }
+            $subject = $sig.SignerCertificate.Subject
+            if (($subject -ne $expectedPublisher) -and ($subject -notmatch $cnPattern)) {
+              Write-Host "::error::Authenticode SignerCertificate.Subject '$subject' does not match expected publisherName '$expectedPublisher' for $($installer.Name)."
+              exit 1
+            }
+            Write-Host "Verified Authenticode signature for $($installer.Name): Status=$($sig.Status), Subject=$subject"
+          }
 
       - name: Collect channel assets
         shell: bash
@@ -224,13 +418,24 @@ jobs:
           mkdir branch-release
           packages=(branch-artifacts/*.{AppImage,deb,dmg,zip,exe})
           manifests=(branch-artifacts/"$CHANNEL"*.yml)
+          blockmaps=(branch-artifacts/*.blockmap)
           test "${#packages[@]}" -gt 0
           test "${#manifests[@]}" -gt 0
-          cp "${packages[@]}" "${manifests[@]}" branch-artifacts/*.blockmap branch-artifacts/desktop-build-info.json branch-release/
+          cp "${packages[@]}" "${manifests[@]}" "${blockmaps[@]}" branch-artifacts/desktop-build-info.json branch-release/
           case "${{ matrix.platform }}-${{ matrix.arch }}" in
             mac-x64) mv "branch-release/$CHANNEL-mac.yml" "branch-release/$CHANNEL-mac-x64.yml" ;;
             win-*) mv "branch-release/$CHANNEL.yml" "branch-release/$CHANNEL-win-${{ matrix.arch }}.yml" ;;
           esac
+
+      - name: Upload Windows arm64 installer for native verification
+        if: matrix.platform == 'win' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-branch-win-arm64
+          path: branch-release/*.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
       - name: Stage Beta release assets
         if: inputs.channel == 'beta'
@@ -245,18 +450,22 @@ jobs:
         if: inputs.channel == 'internal'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
-          RELAY_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL }}
+          RELAY_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL || vars.COBYTE_DESKTOP_INTERNAL_UPDATE_URL }}
           TARGET: ${{ matrix.platform }}-${{ matrix.arch }}
         with:
           script: |
             const { createReadStream, readdirSync, statSync } = require('node:fs');
             const base = URL.parse(process.env.RELAY_URL || '');
             if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
-              throw new Error('Configure an HTTPS Internal release relay base URL.');
+              throw new Error('Configure an HTTPS Internal release relay base URL (COBYTE_INTERNAL_RELEASE_URL).');
             }
             const token = await core.getIDToken('cobyte-internal-release');
             const prefix = base.href.replace(/\/$/, '') + '/staging/' + context.runId + '/' + process.env.TARGET;
-            for (const name of readdirSync('branch-release')) {
+            const files = readdirSync('branch-release');
+            if (!files.includes('desktop-build-info.json')) {
+              throw new Error('Missing desktop-build-info.json in branch-release for target ' + process.env.TARGET + '.');
+            }
+            for (const name of files) {
               const file = 'branch-release/' + name;
               const result = await fetch(prefix + '/' + encodeURIComponent(name), {
                 method: 'PUT',
@@ -271,11 +480,208 @@ jobs:
               if (!result.ok) throw new Error('Internal relay rejected upload (' + result.status + ').');
             }
 
+  # Secretless unsigned build for untrusted source branches or explicit publish_feed=false runs.
+  # Never enters a signing environment, never mints OIDC tokens, and never publishes online feeds.
+  build_branch_desktop_isolated:
+    name: Build unsigned ${{ inputs.channel }} desktop (${{ matrix.platform }} ${{ matrix.arch }})
+    needs: [resolve_branch_build]
+    if: needs.resolve_branch_build.result == 'success' && needs.resolve_branch_build.outputs.publish_feed == 'false'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      id-token: none
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              platform: mac,
+              arch: arm64,
+              target: dmg,
+              runner: macos-15,
+              rust: aarch64-apple-darwin,
+            }
+          - {
+              platform: mac,
+              arch: x64,
+              target: dmg,
+              runner: macos-15-intel,
+              rust: x86_64-apple-darwin,
+            }
+          - {
+              platform: linux,
+              arch: x64,
+              target: AppImage,
+              runner: ubuntu-24.04,
+              rust: x86_64-unknown-linux-gnu,
+            }
+          - {
+              platform: linux,
+              arch: arm64,
+              target: AppImage,
+              runner: ubuntu-24.04-arm,
+              rust: aarch64-unknown-linux-gnu,
+            }
+          - {
+              platform: win,
+              arch: x64,
+              target: nsis,
+              runner: windows-2025,
+              rust: x86_64-pc-windows-msvc,
+            }
+          - {
+              platform: win,
+              arch: arm64,
+              target: nsis,
+              runner: windows-2025,
+              rust: aarch64-pc-windows-msvc,
+            }
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve_branch_build.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=cobyte... --filter=@cobyte/web... --filter=@cobyte/desktop... --filter=@cobyte/scripts...
+          save-pnpm-store: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust }}
+
+      - name: Install Linux build libraries
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
+
+      - name: Ensure Rosetta for macOS x64
+        if: matrix.platform == 'mac' && matrix.arch == 'x64'
+        run: |
+          if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Build Windows resource monitor
+        if: matrix.platform == 'win'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust }}"
+
+      - name: Package unsigned desktop artifact
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ needs.resolve_branch_build.outputs.version }}
+          SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
+          COBYTE_DESKTOP_UPDATE_REPOSITORY: ${{ vars.COBYTE_DESKTOP_UPDATE_REPOSITORY || github.repository }}
+          COBYTE_DESKTOP_BETA_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_BETA_UPDATE_URL }}
+          COBYTE_INTERNAL_RELEASE_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL }}
+          COBYTE_DESKTOP_INTERNAL_UPDATE_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_URL }}
+          COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL: ${{ vars.COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL }}
+          COBYTE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ matrix.platform == 'win' }}
+          COBYTE_DESKTOP_UNTRUSTED_BUNDLE: "true"
+        run: |
+          set -euo pipefail
+          if [[ -n "${COBYTE_INTERNAL_RELEASE_URL:-}" ]]; then
+            internal_base="${COBYTE_INTERNAL_RELEASE_URL%/}"
+            if [[ -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_URL:-}" ]]; then
+              export COBYTE_DESKTOP_INTERNAL_UPDATE_URL="$internal_base"
+            fi
+            if [[ -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL:-}" ]]; then
+              export COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL="$internal_base/internal.json"
+            fi
+          fi
+          if [[ "$CHANNEL" == "internal" ]]; then
+            if [[ -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_URL:-}" && -z "${COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL:-}" ]]; then
+              echo "::error::Configure COBYTE_INTERNAL_RELEASE_URL (or COBYTE_DESKTOP_INTERNAL_UPDATE_URL) for Internal channel builds." >&2
+              exit 1
+            fi
+          fi
+
+          vp run dist:desktop:artifact \
+            --platform "${{ matrix.platform }}" \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --build-version "$VERSION" \
+            --channel "$CHANNEL" \
+            --source-branch "$SOURCE_BRANCH" \
+            --output-dir branch-artifacts
+
+      - name: Upload unsigned workflow artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ inputs.channel }}-desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: branch-artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+
+  verify_branch_win_arm64:
+    name: Verify ${{ inputs.channel }} desktop (win arm64)
+    needs: [resolve_branch_build, build_branch_desktop]
+    if: needs.resolve_branch_build.result == 'success' && needs.resolve_branch_build.outputs.trusted_source_ref == 'true' && needs.resolve_branch_build.outputs.publish_feed == 'true' && needs.build_branch_desktop.result == 'success'
+    environment: desktop-${{ inputs.channel }}-build
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Download signed Windows arm64 installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verify-branch-win-arm64
+          path: branch-release
+
+      # Use built-in Windows PowerShell (5.1) rather than pwsh on windows-11-arm to avoid
+      # dotnet/runtime#131636 while running genuine Authenticode + publisherName verification.
+      - name: Verify Windows arm64 Authenticode signature
+        shell: powershell
+        env:
+          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
+        run: |
+          $expectedPublisher = if ($env:AZURE_TRUSTED_SIGNING_PUBLISHER_NAME) { $env:AZURE_TRUSTED_SIGNING_PUBLISHER_NAME.Trim() } else { '' }
+          if (-not $expectedPublisher) {
+            Write-Host "::error::AZURE_TRUSTED_SIGNING_PUBLISHER_NAME must be configured to verify signed Windows installers."
+            exit 1
+          }
+          $installers = Get-ChildItem -Path "branch-release" -Filter "*.exe" -File
+          if (-not $installers -or $installers.Count -eq 0) {
+            Write-Host "::error::No Windows arm64 NSIS .exe installer found in branch-release/ for Authenticode verification."
+            exit 1
+          }
+          $expectedCn = $expectedPublisher -replace '^CN=\s*', ''
+          $cnPattern = '(?:^|,\s*)CN="?' + [regex]::Escape($expectedCn) + '"?(?:,|$)'
+          foreach ($installer in $installers) {
+            $sig = Get-AuthenticodeSignature -FilePath $installer.FullName
+            if ($sig.Status -ne 'Valid') {
+              Write-Host "::error::Authenticode signature verification failed for $($installer.Name): Status=$($sig.Status) ($($sig.StatusMessage))"
+              exit 1
+            }
+            if (-not $sig.SignerCertificate) {
+              Write-Host "::error::Authenticode signature for $($installer.Name) has no signer certificate."
+              exit 1
+            }
+            $subject = $sig.SignerCertificate.Subject
+            if (($subject -ne $expectedPublisher) -and ($subject -notmatch $cnPattern)) {
+              Write-Host "::error::Authenticode SignerCertificate.Subject '$subject' does not match expected publisherName '$expectedPublisher' for $($installer.Name)."
+              exit 1
+            }
+            Write-Host "Verified Authenticode signature for $($installer.Name): Status=$($sig.Status), Subject=$subject"
+          }
+
   publish_beta:
     name: Publish Beta desktop release
-    if: inputs.channel == 'beta' && needs.build_branch_desktop.result == 'success'
-    needs: [resolve_branch_build, build_branch_desktop]
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: inputs.channel == 'beta' && needs.resolve_branch_build.outputs.trusted_source_ref == 'true' && needs.resolve_branch_build.outputs.publish_feed == 'true' && needs.build_branch_desktop.result == 'success' && needs.verify_branch_win_arm64.result == 'success'
+    needs: [resolve_branch_build, build_branch_desktop, verify_branch_win_arm64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -284,6 +690,7 @@ jobs:
       VERSION: ${{ needs.resolve_branch_build.outputs.version }}
       SOURCE_REVISION: ${{ needs.resolve_branch_build.outputs.ref }}
       SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
+      DATABASE_MIGRATION: ${{ needs.resolve_branch_build.outputs.database_migration }}
     steps:
       - name: Checkout release tooling
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -321,8 +728,8 @@ jobs:
               win-*) platform=win32; extensions=(exe) ;;
             esac
             jq -e --arg v "$VERSION" --arg ref "$SOURCE_REVISION" --arg branch "$SOURCE_BRANCH" \
-              --arg platform "$platform" --arg arch "$arch" \
-              '.artifactVersion == $v and .sourceRevision == $ref and .sourceBranch == $branch and .channel == "beta" and .channelVisibility == "public" and .platform == $platform and .arch == $arch and (.buildTimestamp | type) == "string"' \
+              --arg platform "$platform" --arg arch "$arch" --argjson db_migration "$DATABASE_MIGRATION" \
+              '.artifactVersion == $v and .sourceRevision == $ref and .sourceBranch == $branch and .channel == "beta" and .channelVisibility == "public" and .platform == $platform and .arch == $arch and (.buildTimestamp | type) == "string" and .databaseMigration == $db_migration' \
               "$dir/desktop-build-info.json" >/dev/null
             for asset in "$dir"/*; do
               name="$(basename "$asset")"
@@ -345,14 +752,15 @@ jobs:
                 '{$platform, $arch, $url, $sha256, $sha512, $size}' >> beta-assets.jsonl
             done
           done
-          node scripts/merge-release-update-manifests.ts release-assets
+          node scripts/merge-release-update-manifests.ts --require-database-migration release-assets
           for manifest in beta.yml beta-mac.yml beta-linux.yml beta-linux-arm64.yml; do
             test -s "release-assets/$manifest"
           done
           build_timestamp="$(jq -rs 'map(.buildTimestamp) | max' beta-builds/*/desktop-build-info.json)"
           jq -n --slurpfile artifacts beta-assets.jsonl --arg version "$VERSION" \
             --arg branch "$SOURCE_BRANCH" --arg timestamp "$build_timestamp" \
-            '{tag: ("v" + $version), channel: "beta", channelVisibility: "public", version: $version, sourceBranch: $branch, buildTimestamp: $timestamp, artifacts: $artifacts}' \
+            --argjson db_migration "$DATABASE_MIGRATION" \
+            '{tag: ("v" + $version), channel: "beta", channelVisibility: "public", version: $version, sourceBranch: $branch, buildTimestamp: $timestamp, databaseMigration: $db_migration, artifacts: $artifacts}' \
             > beta.json
 
       - name: Upload Beta release
@@ -382,25 +790,46 @@ jobs:
 
   publish_internal:
     name: Promote Internal build on the protected relay
-    if: inputs.channel == 'internal' && needs.build_branch_desktop.result == 'success'
-    needs: [resolve_branch_build, build_branch_desktop]
+    if: inputs.channel == 'internal' && needs.resolve_branch_build.outputs.trusted_source_ref == 'true' && needs.resolve_branch_build.outputs.publish_feed == 'true' && needs.build_branch_desktop.result == 'success' && needs.verify_branch_win_arm64.result == 'success'
+    needs: [resolve_branch_build, build_branch_desktop, verify_branch_win_arm64]
     environment: desktop-internal-publish
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
-          RELAY_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL }}
+          RELAY_URL: ${{ vars.COBYTE_INTERNAL_RELEASE_URL || vars.COBYTE_DESKTOP_INTERNAL_UPDATE_URL }}
           VERSION: ${{ needs.resolve_branch_build.outputs.version }}
           SOURCE_BRANCH: ${{ needs.resolve_branch_build.outputs.branch }}
           SOURCE_REVISION: ${{ needs.resolve_branch_build.outputs.ref }}
+          DATABASE_MIGRATION: ${{ needs.resolve_branch_build.outputs.database_migration }}
         with:
           script: |
             const base = URL.parse(process.env.RELAY_URL || '');
             if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
-              throw new Error('Configure an HTTPS Internal release relay base URL.');
+              throw new Error('Configure an HTTPS Internal release relay base URL (COBYTE_INTERNAL_RELEASE_URL).');
+            }
+            const sourceBranch = process.env.SOURCE_BRANCH;
+            const sourceRevision = process.env.SOURCE_REVISION;
+            const databaseMigration = Number.parseInt(process.env.DATABASE_MIGRATION || '', 10);
+            if (!Number.isInteger(databaseMigration) || databaseMigration <= 0) {
+              throw new Error('Invalid DATABASE_MIGRATION resolved for Internal release promotion.');
+            }
+            let releaseNotes = `Internal build from branch \`${sourceBranch}\` (${sourceRevision.slice(0, 7)}).`;
+            try {
+              const { data: commit } = await github.rest.repos.getCommit({
+                ...context.repo,
+                ref: sourceRevision,
+              });
+              const subject = (commit.commit.message || '').split(/\r?\n/, 1)[0].trim();
+              if (subject) {
+                releaseNotes = `Branch \`${sourceBranch}\` (${sourceRevision.slice(0, 7)}): ${subject}`;
+              }
+            } catch (error) {
+              core.warning('Could not read source commit summary for Internal release notes: ' + String(error));
             }
             const token = await core.getIDToken('cobyte-internal-release');
             const result = await fetch(base.href.replace(/\/$/, '') + '/promote/' + context.runId, {
@@ -408,28 +837,25 @@ jobs:
               headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
               body: JSON.stringify({
                 version: process.env.VERSION,
-                sourceBranch: process.env.SOURCE_BRANCH,
-                sourceRevision: process.env.SOURCE_REVISION,
+                sourceBranch,
+                sourceRevision,
+                databaseMigration,
+                releaseNotes,
               }),
               redirect: 'error',
             });
             if (!result.ok) throw new Error('Internal relay rejected promotion (' + result.status + ').');
 
-  # Picks the commit every later job builds. Nightlies and tag pushes build the
-  # triggering commit. Manual stable releases build the commit of the latest
-  # published nightly, so stable only ever ships a build that nightly users
-  # have already run. Scheduled runs also decide here whether a nightly is due.
-  # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
-  # job needs this one, so a skip here skips the whole run. `update_feed` runs
-  # without it and checks the variable itself.
+  # Picks the commit every later job builds. Tag pushes build the triggering
+  # commit. Manual stable dispatches build the current default branch HEAD
+  # (`github.sha`) directly instead of falling back to legacy nightly commits.
   resolve_commit:
     name: Resolve release commit
     if: github.repository == 'kaku1210/CoByte' && inputs.channel != 'beta' && inputs.channel != 'internal' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
-      nightly_version: ${{ steps.resolve.outputs.nightly_version }}
       has_changes: ${{ steps.resolve.outputs.has_changes }}
     steps:
       - name: Checkout
@@ -442,18 +868,18 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_VERSION: ${{ inputs.version }}
         with:
           # Every call here is a read; retry GitHub's transient 5xx and dropped connections.
           retries: 3
           script: |
             const {
-              assertCommitOnDefaultBranch,
               assertReleaseSource,
               shouldReleaseNightly,
-              resolveLatestNightlyCommit,
             } = require('./.github/scripts/check-nightly-release.cjs');
 
             const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
+            const dispatchVersion = (process.env.DISPATCH_VERSION || '').trim();
             const releaseChannel = context.eventName === 'schedule'
               ? 'nightly'
               : context.eventName === 'workflow_dispatch'
@@ -466,11 +892,13 @@ jobs:
               core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
               core.setOutput('ref', context.sha);
             } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
-              const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
-              await assertCommitOnDefaultBranch({ github, context, sha });
-              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
-              core.setOutput('ref', sha);
-              core.setOutput('nightly_version', version);
+              if (!dispatchVersion) {
+                throw new Error(
+                  'Manual stable workflow_dispatch requires an explicit version input (for example 1.2.3).',
+                );
+              }
+              core.notice(`Stable release builds ${context.sha} with explicit version ${dispatchVersion}.`);
+              core.setOutput('ref', context.sha);
             } else {
               core.setOutput('ref', context.sha);
             }
@@ -481,7 +909,7 @@ jobs:
     if: |
       needs.resolve_commit.result == 'success' &&
       (github.event_name != 'schedule' || needs.resolve_commit.outputs.has_changes == 'true')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       release_channel: ${{ steps.release_meta.outputs.release_channel }}
@@ -518,7 +946,6 @@ jobs:
         env:
           DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
           DISPATCH_VERSION: ${{ github.event.inputs.version }}
-          NIGHTLY_VERSION: ${{ needs.resolve_commit.outputs.nightly_version }}
           NIGHTLY_DATE: ${{ github.run_started_at }}
           NIGHTLY_SHA: ${{ needs.resolve_commit.outputs.ref }}
           NIGHTLY_RUN_NUMBER: ${{ github.run_number }}
@@ -557,9 +984,9 @@ jobs:
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
           else
             if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-              raw="${DISPATCH_VERSION:-$NIGHTLY_VERSION}"
+              raw="${DISPATCH_VERSION}"
               if [[ -z "$raw" ]]; then
-                echo "workflow_dispatch stable releases need a version input or a published nightly." >&2
+                echo "workflow_dispatch stable releases require an explicit version input." >&2
                 exit 1
               fi
             else
@@ -610,7 +1037,7 @@ jobs:
     name: Release quality checks
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -642,7 +1069,7 @@ jobs:
     name: Release tests
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -666,7 +1093,6 @@ jobs:
 
       - name: Install browser secret helper build libraries
         run: |
-          sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
 
       - name: Test
@@ -678,7 +1104,7 @@ jobs:
     name: Release web tests ${{ matrix.shard }}
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -737,7 +1163,7 @@ jobs:
     name: Release server tests ${{ matrix.shard }}
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -773,7 +1199,7 @@ jobs:
     name: Build JS bundle
     needs: [preflight]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       npm_launcher_artifact_id: ${{ steps.npm_launcher.outputs.artifact-id }}
@@ -885,7 +1311,7 @@ jobs:
       relay_url: ""
       relay_client_tracing: false
       label: macOS arm64
-      runner: blacksmith-12vcpu-macos-26
+      runner: macos-15
       platform: mac
       target: dmg
       arch: arm64
@@ -893,8 +1319,7 @@ jobs:
       resource_key: darwin-arm64
       cli_archive: true
       launch_check: true
-      # desktop_mac_x64 saves the shared pnpm store; this job finishes last.
-      save_pnpm_store: false
+      save_pnpm_store: true
 
   desktop_mac_x64:
     name: Desktop macOS x64
@@ -912,7 +1337,7 @@ jobs:
       relay_url: ""
       relay_client_tracing: false
       label: macOS x64
-      runner: blacksmith-12vcpu-macos-26
+      runner: macos-15-intel
       platform: mac
       target: dmg
       arch: x64
@@ -939,7 +1364,7 @@ jobs:
       relay_url: ""
       relay_client_tracing: false
       label: Linux x64
-      runner: blacksmith-32vcpu-ubuntu-2404
+      runner: ubuntu-24.04
       platform: linux
       target: AppImage
       arch: x64
@@ -966,7 +1391,7 @@ jobs:
       relay_url: ""
       relay_client_tracing: false
       label: Linux arm64
-      runner: blacksmith-16vcpu-ubuntu-2404-arm
+      runner: ubuntu-24.04-arm
       platform: linux
       target: AppImage
       arch: arm64
@@ -975,10 +1400,9 @@ jobs:
       cli_archive: true
 
   # The Windows jobs start with the other platforms and wait for the same-arch
-  # Linux CLI archive after their other setup. Packaging is mostly CPU and
-  # small-file work, which Linux runners do faster than Windows ones, so both
-  # Windows targets build and sign on Linux and only the native checks run on
-  # Windows.
+  # Linux CLI archive after their other setup. Windows x64 builds, signs, and
+  # verifies natively on windows-2025 (no Wine cross-packaging). Windows arm64
+  # still cross-builds on ubuntu-24.04 and runs native verification on windows-11-arm.
   desktop_win_x64:
     name: Desktop Windows x64
     needs: [preflight, build_bundle]
@@ -995,8 +1419,7 @@ jobs:
       relay_url: ""
       relay_client_tracing: false
       label: Windows x64
-      runner: blacksmith-16vcpu-ubuntu-2404
-      verify_runner: windows-2025
+      runner: windows-2025
       platform: win
       target: nsis
       arch: x64
@@ -1020,7 +1443,7 @@ jobs:
       relay_url: ""
       relay_client_tracing: false
       label: Windows arm64
-      runner: blacksmith-16vcpu-ubuntu-2404
+      runner: ubuntu-24.04
       verify_runner: windows-11-arm
       platform: win
       target: nsis
@@ -1046,7 +1469,7 @@ jobs:
         desktop_win_arm64,
       ]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.desktop_mac_arm64.result == 'success' && needs.desktop_mac_x64.result == 'success' && needs.desktop_linux_x64.result == 'success' && needs.desktop_linux_arm64.result == 'success' && needs.desktop_win_x64.result == 'success' && needs.desktop_win_arm64.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
@@ -1123,7 +1546,69 @@ jobs:
       # merging it, so a successful release can never strand one architecture.
       - name: Merge desktop updater manifests
         if: needs.preflight.outputs.release_channel != 'preview'
-        run: node scripts/merge-release-update-manifests.ts release-assets
+        run: node scripts/merge-release-update-manifests.ts --require-database-migration release-assets
+
+      - name: Verify Stable updater manifests match Migrations.ts head
+        if: needs.preflight.outputs.release_channel == 'stable'
+        shell: bash
+        run: |
+          node --input-type=module <<'EOF'
+          import * as fs from "node:fs";
+          import * as path from "node:path";
+
+          const migrationsSource = fs.readFileSync(
+            "apps/server/src/persistence/Migrations.ts",
+            "utf8",
+          );
+          const entriesMatch = /const\s+migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as\s+const/.exec(
+            migrationsSource,
+          );
+          let expectedMigration = 0;
+          if (entriesMatch?.[1]) {
+            for (const match of entriesMatch[1].matchAll(/\[\s*(\d+)\s*,\s*"[^"]+"\s*,/g)) {
+              const id = Number.parseInt(match[1], 10);
+              if (Number.isInteger(id) && id > expectedMigration) expectedMigration = id;
+            }
+          }
+          if (expectedMigration <= 0) {
+            throw new Error(
+              "Could not resolve positive head databaseMigration from apps/server/src/persistence/Migrations.ts.",
+            );
+          }
+
+          const requiredManifests = [
+            "latest.yml",
+            "latest-mac.yml",
+            "latest-linux.yml",
+            "latest-linux-arm64.yml",
+          ];
+          const allLatest = fs
+            .readdirSync("release-assets")
+            .filter((name) => /^latest(?:-[A-Za-z0-9-]+)?\.yml$/.test(name));
+          for (const required of requiredManifests) {
+            if (!allLatest.includes(required)) {
+              throw new Error(`Missing required Stable updater manifest: release-assets/${required}`);
+            }
+          }
+
+          for (const fileName of allLatest.toSorted()) {
+            const fullPath = path.join("release-assets", fileName);
+            const raw = fs.readFileSync(fullPath, "utf8");
+            const match = /^databaseMigration:\s*(\d+)\s*$/m.exec(raw);
+            const parsed = match?.[1] ? Number.parseInt(match[1], 10) : Number.NaN;
+            if (!Number.isInteger(parsed) || parsed <= 0) {
+              throw new Error(
+                `Stable updater manifest ${fullPath} is missing a positive integer databaseMigration.`,
+              );
+            }
+            if (parsed !== expectedMigration) {
+              throw new Error(
+                `Stable updater manifest ${fullPath} declares databaseMigration=${parsed}, expected ${expectedMigration} from Migrations.ts.`,
+              );
+            }
+            console.log(`Verified ${fullPath}: databaseMigration=${parsed}`);
+          }
+          EOF
 
       # Updater manifests and blockmaps are what electron-updater consumes.
       # They are only listed for channels an updater is meant to follow.
@@ -1240,7 +1725,7 @@ jobs:
     name: Check the update feed
     needs: [preflight, release]
     if: ${{ !cancelled() && github.repository == 'kaku1210/CoByte' && ((github.event_name == 'schedule' && vars.PAUSE_NIGHTLY != 'true') || needs.preflight.outputs.release_channel == 'nightly') }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
@@ -1309,7 +1794,7 @@ jobs:
     name: Publish CLI to npm
     needs: [preflight, build_bundle, release]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel != 'preview' }}
-    runs-on: ubuntu-24.04 # blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     # npm's trusted publisher for `cobyte` names this environment, which admits only
     # main and v* tags.
@@ -1393,7 +1878,7 @@ jobs:
     name: Build hosted web app
     needs: [preflight]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.release_channel != 'preview' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       deployment_url: ${{ steps.deploy.outputs.deployment_url }}
@@ -1471,7 +1956,7 @@ jobs:
     name: Deploy hosted web app
     needs: [preflight, build_web, release, publish_cli]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.build_web.result == 'success' && needs.release.result == 'success' && needs.publish_cli.result == 'success' && needs.preflight.outputs.release_channel != 'preview' }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       DEPLOYMENT_URL: ${{ needs.build_web.outputs.deployment_url }}
@@ -1545,7 +2030,7 @@ jobs:
     name: Finalize release
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
     needs: [preflight, release]
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       # No owner input: the token covers this repository only, with contents write.
@@ -1624,7 +2109,7 @@ jobs:
       needs.deploy_web.result == 'success' &&
       (needs.finalize.result == 'success' || needs.finalize.result == 'skipped')
     needs: [preflight, release, deploy_web, finalize]
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout

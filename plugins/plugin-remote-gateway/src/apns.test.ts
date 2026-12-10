@@ -119,6 +119,8 @@ describe("PC host direct APNs client & E2EE payload protection", () => {
     const opened = await openPushDetail(toClientKey, "device-1", "evt-001", payload.c.d);
     expect(opened.summary).toBe(secretCanary);
     expect(opened.threadId).toBe("thread-abc");
+    expect(opened.actionToken).toBe("one-time-action-token");
+    expect(opened.actionToken).toBe(payload.c.actionToken);
 
     // Cross-event or cross-device AAD mismatch MUST fail decryption.
     await expect(openPushDetail(toClientKey, "device-2", "evt-001", payload.c.d)).rejects.toThrow();

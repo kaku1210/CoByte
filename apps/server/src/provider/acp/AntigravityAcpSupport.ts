@@ -329,14 +329,18 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       defaultModel: input.defaultModel,
     });
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
-    if (resolved === undefined || (!explicit && resolved === current)) return current;
+    const configured = explicit || (Boolean(input.defaultModel) && resolved === input.defaultModel);
+    if (resolved === undefined || (!configured && resolved === current)) return current;
     const options = antigravityModelOptions(configOptions);
     const legacyFamily = options.some((option) => option.value === resolved)
       ? undefined
       : legacyAntigravityFamily(configOptions, resolved);
     if (legacyFamily !== undefined) {
       yield* input.runtime
-        .setConfigOption("model", resolved, { allowUnlistedValue: true })
+        .setConfigOption(modelConfig?.id ?? "model", resolved, {
+          allowUnlistedValue: true,
+          resendCurrentValue: true,
+        })
         .pipe(Effect.mapError(input.mapError));
       return legacyFamily;
     }
@@ -349,7 +353,10 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
         ),
       );
     }
-    yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
+    // Cold-start degraded session/new can advertise currentValue before binding the native executor plan model.
+    yield* input.runtime
+      .setModel(resolved, { resendCurrentValue: true })
+      .pipe(Effect.mapError(input.mapError));
     return resolved;
   },
 );

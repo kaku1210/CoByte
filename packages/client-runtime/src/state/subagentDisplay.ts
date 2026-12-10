@@ -5,6 +5,7 @@ import type {
   OrchestrationProjectShell,
   ServerProvider,
 } from "@cobyte/contracts";
+import { parseStandaloneStructuredReviewVerdict } from "@cobyte/shared/aiReview";
 import { formatModelSlugName, resolveSelectableModel } from "@cobyte/shared/model";
 import { fileDisplayName } from "@cobyte/shared/path";
 import { resolveModelShortName } from "../providerClients.ts";
@@ -146,15 +147,58 @@ export function resolveSubagentMetadata(
   return { modelLabel, modelSlug: slug ?? model ?? null, workspace };
 }
 
-export function subagentDetailPreview(input: {
-  readonly status: OrchestrationV2TurnItemStatus;
-  readonly result?: string | null | undefined;
-  readonly progress?: string | null | undefined;
-}): string | null {
+const REVIEW_VERDICT_LABELS = {
+  pass: msg("Pass"),
+  changes_required: msg("Changes required"),
+  needs_evidence: msg("Needs evidence"),
+} as const;
+
+const REVIEW_FINDING_SEVERITY_ORDER = ["blocking", "major", "minor", "info"] as const;
+
+const REVIEW_FINDING_SEVERITY_COUNTS = {
+  blocking: msg("{count} blocking"),
+  major: msg("{count} major"),
+  minor: msg("{count} minor"),
+  info: msg("{count} info"),
+} as const;
+
+export function formatSubagentReviewVerdictSummary(
+  rawText: string,
+  resolve: MFunctionType = mFallback,
+): string | null {
+  const verdict = parseStandaloneStructuredReviewVerdict(rawText);
+  if (!verdict.ok) return null;
+  const { parsed } = verdict;
+  const verdictLabel = resolve(REVIEW_VERDICT_LABELS[parsed.verdict]);
+  const counts = { blocking: 0, major: 0, minor: 0, info: 0 };
+  for (const finding of parsed.findings) {
+    counts[finding.severity] += 1;
+  }
+  const severityParts = REVIEW_FINDING_SEVERITY_ORDER.filter(
+    (severity) => counts[severity] > 0,
+  ).map((severity) =>
+    resolve(REVIEW_FINDING_SEVERITY_COUNTS[severity], { count: counts[severity] }),
+  );
+  const summary = parsed.summary.replace(/\s+/gu, " ").trim();
+  const prefix =
+    severityParts.length > 0 ? `${verdictLabel} (${severityParts.join(", ")})` : verdictLabel;
+  return summary ? `${prefix}: ${summary}` : prefix;
+}
+
+export function subagentDetailPreview(
+  input: {
+    readonly status: OrchestrationV2TurnItemStatus;
+    readonly result?: string | null | undefined;
+    readonly progress?: string | null | undefined;
+  },
+  resolve: MFunctionType = mFallback,
+): string | null {
   const terminal = isTerminalSubagentStatus(input.status);
   const preferred = terminal ? input.result : input.progress;
   const fallback = terminal ? input.progress : input.result;
-  const detail = preferred?.trimStart() || fallback?.trimStart() || "";
+  const rawDetail = preferred?.trimStart() || fallback?.trimStart() || "";
+  if (!rawDetail) return null;
+  const detail = formatSubagentReviewVerdictSummary(rawDetail, resolve) ?? rawDetail;
   if (detail.length <= 280) return detail.trimEnd().replace(/\s+/gu, " ") || null;
   const whitespace = /\s+/uy;
   let compact = "";
@@ -180,8 +224,13 @@ export function subagentDetailPreview(input: {
   return compact || null;
 }
 
-export function subagentCardDetail(detail: string | null | undefined): string | null {
+export function subagentCardDetail(
+  detail: string | null | undefined,
+  resolve: MFunctionType = mFallback,
+): string | null {
   if (!detail || /^Child task ended with status\b/i.test(detail)) return null;
+  const verdictSummary = formatSubagentReviewVerdictSummary(detail, resolve);
+  if (verdictSummary !== null) return verdictSummary;
   return (
     detail
       .replace(/!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g, "$1")

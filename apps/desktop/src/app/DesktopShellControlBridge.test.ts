@@ -78,9 +78,17 @@ it.live(
           }),
       } as never);
 
+      const recordedChannelCalls: Array<{
+        readonly channel: string;
+        readonly minimumVersion?: string | undefined;
+      }> = [];
       const updatesLayer = Layer.succeed(DesktopUpdates.DesktopUpdates, {
-        setChannel: (channel: "latest" | "beta") =>
+        setChannel: (
+          channel: "latest" | "beta",
+          options?: { readonly minimumVersion?: string | undefined },
+        ) =>
           Effect.sync(() => {
+            recordedChannelCalls.push({ channel, minimumVersion: options?.minimumVersion });
             currentSettings = { ...currentSettings, updateChannel: channel };
             return {} as never;
           }),
@@ -155,6 +163,42 @@ it.live(
               })
               .toBe("applied"),
           );
+          assert.deepEqual(recordedChannelCalls, [{ channel: "beta", minimumVersion: "0.0.0" }]);
+
+          // 1b. Switching to Stable via control bridge must not pass an unverified "0.0.0" downgrade floor.
+          yield* fs.writeFileString(
+            requestPath,
+            JSON.stringify({
+              schemaVersion: 1,
+              requestId: "shell-req-1b",
+              action: "configure",
+              requestedAt: DateTime.formatIso(yield* DateTime.now),
+              requestedBy: "mcp:main",
+              patch: { updateChannel: "latest" },
+            }),
+          );
+          yield* Effect.promise(() =>
+            expect
+              .poll(() => {
+                if (!NodeFS.existsSync(statusPath)) return null;
+                try {
+                  const parsed = JSON.parse(
+                    NodeFS.readFileSync(statusPath, "utf8"),
+                  ) as DesktopShellBridgeStatus;
+                  return parsed.lastResult?.requestId === "shell-req-1b" &&
+                    parsed.settings.updateChannel === "latest"
+                    ? parsed.lastResult.status
+                    : null;
+                } catch {
+                  return null;
+                }
+              })
+              .toBe("applied"),
+          );
+          assert.deepEqual(recordedChannelCalls, [
+            { channel: "beta", minimumVersion: "0.0.0" },
+            { channel: "latest", minimumVersion: undefined },
+          ]);
 
           // 2. Update serverExposureMode -> triggers relaunch.
           yield* fs.writeFileString(

@@ -46,11 +46,10 @@ private final class FastSyncMockTransport: RelayTransport, @unchecked Sendable {
     }
 
     func send(_ request: RelayHTTPRequest) async throws -> RelayHTTPResponse {
-        let handler: ExchangeHandler
-        lock.lock()
-        _exchangeRequests.append(request)
-        handler = exchangeHandler
-        lock.unlock()
+        let handler: ExchangeHandler = lock.withLock {
+            _exchangeRequests.append(request)
+            return exchangeHandler
+        }
         return try await handler(request)
     }
 
@@ -58,11 +57,10 @@ private final class FastSyncMockTransport: RelayTransport, @unchecked Sendable {
         _ request: RelayHTTPRequest,
         idleTimeout: TimeInterval
     ) async throws -> AsyncThrowingStream<Data, Swift.Error> {
-        let handler: StreamHandler
-        lock.lock()
-        _streamRequests.append(request)
-        handler = streamHandler
-        lock.unlock()
+        let handler: StreamHandler = lock.withLock {
+            _streamRequests.append(request)
+            return streamHandler
+        }
         return try await handler(request, idleTimeout)
     }
 }
@@ -198,16 +196,18 @@ final class FastSyncPushCollabTests: XCTestCase {
 
         let prefs = PushNotificationPreferences(defaults: defaults, appGroupIdentifier: nil)
         XCTAssertTrue(prefs.isPushEnabled)
-        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a"))
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a", hostId: "host-a", deviceId: "device-a"))
 
-        prefs.activeForegroundThreadId = "thread-a"
-        XCTAssertFalse(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a"))
-        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-b"))
+        prefs.setActiveForegroundContext(threadId: "thread-a", hostId: "host-a", deviceId: "device-a")
+        // Missing host/device identity must never suppress an active-thread banner.
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a"))
+        XCTAssertFalse(prefs.shouldPresentForegroundAlert(forThreadId: "thread-a", hostId: "host-a", deviceId: "device-a"))
+        XCTAssertTrue(prefs.shouldPresentForegroundAlert(forThreadId: "thread-b", hostId: "host-a", deviceId: "device-a"))
 
         prefs.isPushEnabled = false
         let reloaded = PushNotificationPreferences(defaults: defaults, appGroupIdentifier: nil)
         XCTAssertFalse(reloaded.isPushEnabled)
-        XCTAssertFalse(reloaded.shouldPresentForegroundAlert(forThreadId: "thread-b"))
+        XCTAssertFalse(reloaded.shouldPresentForegroundAlert(forThreadId: "thread-b", hostId: "host-a", deviceId: "device-a"))
     }
 
     func testStopThreadExtendedCoordinatorAndSingleRTTSnapshotParams() async throws {

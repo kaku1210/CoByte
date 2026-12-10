@@ -3,6 +3,8 @@ import {
   DesktopUpdateChannelSchema,
   DesktopUpdateCheckResultSchema,
   DesktopUpdateStateSchema,
+  InternalDeviceEnrollmentInput,
+  InternalDeviceRegistrationState,
 } from "@cobyte/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -64,5 +66,39 @@ export const checkForUpdate = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.updates.check")(function* () {
     const updates = yield* DesktopUpdates.DesktopUpdates;
     return yield* updates.check("web-ui");
+  }),
+});
+
+export const getInternalDeviceRegistration = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPDATE_GET_INTERNAL_REGISTRATION_CHANNEL,
+  payload: Schema.Void,
+  result: InternalDeviceRegistrationState,
+  handler: Effect.fn("desktop.ipc.updates.getInternalDeviceRegistration")(function* () {
+    const updates = yield* DesktopUpdates.DesktopUpdates;
+    return yield* updates.getInternalDeviceRegistration;
+  }),
+});
+
+export const registerInternalDevice = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPDATE_REGISTER_INTERNAL_DEVICE_CHANNEL,
+  payload: InternalDeviceEnrollmentInput,
+  result: InternalDeviceRegistrationState,
+  handler: Effect.fn("desktop.ipc.updates.registerInternalDevice")(function* (input) {
+    const updates = yield* DesktopUpdates.DesktopUpdates;
+    return yield* updates.registerInternalDevice(input);
+  }),
+});
+
+export const clearInternalDeviceRegistration = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPDATE_CLEAR_INTERNAL_REGISTRATION_CHANNEL,
+  payload: Schema.UndefinedOr(
+    Schema.Struct({
+      revokeRemote: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  result: InternalDeviceRegistrationState,
+  handler: Effect.fn("desktop.ipc.updates.clearInternalDeviceRegistration")(function* (options) {
+    const updates = yield* DesktopUpdates.DesktopUpdates;
+    return yield* updates.clearInternalDeviceRegistration(options);
   }),
 });

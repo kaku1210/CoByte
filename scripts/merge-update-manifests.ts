@@ -35,8 +35,11 @@ export function mergePlatformUpdateManifests(
   platform: UpdateManifestPlatform,
   primary: UpdateManifest,
   secondary: UpdateManifest,
+  options?: {
+    readonly requireDatabaseMigration?: boolean;
+  },
 ): UpdateManifest {
-  return mergeUpdateManifests(primary, secondary, getPlatformLabel(platform));
+  return mergeUpdateManifests(primary, secondary, getPlatformLabel(platform), options);
 }
 
 export function serializePlatformUpdateManifest(
@@ -53,6 +56,9 @@ export const mergeUpdateManifestFiles = Effect.fn("mergeUpdateManifestFiles")(fu
   primaryPathArg: string,
   secondaryPathArg: string,
   outputPathArg: string | undefined,
+  options?: {
+    readonly requireDatabaseMigration?: boolean;
+  },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -71,7 +77,12 @@ export const mergeUpdateManifestFiles = Effect.fn("mergeUpdateManifestFiles")(fu
     yield* fs.readFileString(secondaryPath),
     secondaryPath,
   );
-  const merged = mergePlatformUpdateManifests(platform, primaryManifest, secondaryManifest);
+  const merged = mergePlatformUpdateManifests(
+    platform,
+    primaryManifest,
+    secondaryManifest,
+    options,
+  );
 
   yield* fs.writeFileString(outputPath, serializePlatformUpdateManifest(platform, merged));
 });
@@ -81,6 +92,12 @@ export const mergeUpdateManifestsCommand = Command.make(
   {
     platform: Flag.Literals("platform", UpdateManifestPlatform.literals).pipe(
       Flag.withDescription("Update manifest platform."),
+    ),
+    requireDatabaseMigration: Flag.Boolean("require-database-migration").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Fail if any input or merged manifest lacks a positive databaseMigration.",
+      ),
     ),
     primaryPath: Argument.String("primary-path").pipe(
       Argument.withDescription("Primary update manifest path. Defaults to the output path."),
@@ -95,12 +112,13 @@ export const mergeUpdateManifestsCommand = Command.make(
       Argument.optional,
     ),
   },
-  ({ platform, primaryPath, secondaryPath, outputPath }) =>
+  ({ platform, requireDatabaseMigration, primaryPath, secondaryPath, outputPath }) =>
     mergeUpdateManifestFiles(
       platform,
       primaryPath,
       secondaryPath,
       Option.getOrUndefined(outputPath),
+      { requireDatabaseMigration },
     ),
 ).pipe(Command.withDescription("Merge two Electron updater manifests into a multi-arch manifest."));
 

@@ -291,6 +291,7 @@ export const make = Effect.gen(function* () {
           version,
           "latest",
           entry.updated ?? undefined,
+          { ignoreChannelFilter: true },
         ).releaseNotes[0]
       : undefined;
     return {

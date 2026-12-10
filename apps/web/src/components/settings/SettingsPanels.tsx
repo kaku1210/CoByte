@@ -7,12 +7,13 @@ import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type DesktopUpdateChannel,
   desktopUpdaterChannel,
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
+  type InternalDeviceRegistrationState,
   globalIdleCompaction,
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -74,7 +75,6 @@ import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { NextPromptSuggestionSettings } from "./NextPromptSuggestionSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
-import { useDesktopUpdateCenter } from "../../state/desktopUpdateCenter";
 import {
   getTextGenerationModelOptionsByInstance,
   resolveAppModelSelectionState,
@@ -89,9 +89,12 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
+import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -127,6 +130,7 @@ import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
+import { DIRECT_FEED_SWITCH_FLOOR_VERSION } from "./updateTrackSwitch.logic";
 import { PortableConfigJsonSection } from "../plugin/PortableConfigJsonSection";
 import { openCoByteModal } from "../plugin/PluginSlotStore";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -173,14 +177,23 @@ const QUIT_CONFIRMATION_MODE_LABELS: Record<QuitConfirmationMode, string> = {
 };
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
-function AboutVersionSection() {
+export function AboutVersionSection() {
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
-  const updateCenter = useDesktopUpdateCenter();
   const updateState = useDesktopUpdateState();
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
+  const [internalRegistration, setInternalRegistration] =
+    useState<InternalDeviceRegistrationState | null>(null);
+  const [showInternalEnrollmentForm, setShowInternalEnrollmentForm] = useState(false);
+  const [isReenrollingInternal, setIsReenrollingInternal] = useState(false);
+  const [pendingInternalSwitch, setPendingInternalSwitch] = useState(false);
+  const [relayUrlDraft, setRelayUrlDraft] = useState<string | null>(null);
+  const [enrollmentToken, setEnrollmentToken] = useState("");
+  const [enrollError, setEnrollError] = useState<string | null>(null);
+  const [isEnrollingInternal, setIsEnrollingInternal] = useState(false);
+  const [isDisconnectingInternal, setIsDisconnectingInternal] = useState(false);
   const { environments } = useEnvironments();
   const sessionStates = useAtomValue(
     environmentSessionStatesAtom(
@@ -191,7 +204,16 @@ function AboutVersionSection() {
   const updateRun = useUpdateEverythingRun();
   const checkProviderUpdates = useCheckProviderUpdates();
 
-  const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
+  const desktopBridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  const hasDesktopBridge = Boolean(desktopBridge);
+  const canQueryInternalRegistration =
+    typeof desktopBridge?.getInternalDeviceRegistration === "function";
+  const canRegisterInternalDevice = typeof desktopBridge?.registerInternalDevice === "function";
+  const canSetUpdateChannel = typeof desktopBridge?.setUpdateChannel === "function";
+  const canClearInternalRegistration =
+    typeof desktopBridge?.clearInternalDeviceRegistration === "function";
+  const supportsInternalChannelEnrollment =
+    canQueryInternalRegistration && canRegisterInternalDevice && canSetUpdateChannel;
   const selectedUpdateChannel = desktopUpdaterChannel(updateState?.channel ?? "latest");
   const selectedHostedAppChannel = hasDesktopBridge ? null : HOSTED_APP_CHANNEL;
   // A switch that failed part way leaves this app or a server on the other track.
@@ -201,20 +223,185 @@ function AboutVersionSection() {
   const appOffTrack =
     updateState?.enabled !== false &&
     desktopUpdaterChannel(localBuildChannel) !== selectedUpdateChannel;
-  const unswitchedMachines =
-    (appOffTrack ? 1 : 0) +
-    environments.filter(
-      (environment, index) =>
-        environment.connection.phase === "connected" &&
-        canUpdateServer(sessionStates[index]!) &&
-        awaitsTrackSwitch(
-          {
-            serverConfig: environment.serverConfig,
-            hostedByThisApp: isHostedByThisApp(environment),
-          },
-          selectedUpdateChannel,
-        ),
-    ).length;
+  const unswitchedRemoteEnvironments = environments.filter(
+    (environment, index) =>
+      environment.connection.phase === "connected" &&
+      canUpdateServer(sessionStates[index]!) &&
+      awaitsTrackSwitch(
+        {
+          serverConfig: environment.serverConfig,
+          hostedByThisApp: isHostedByThisApp(environment),
+        },
+        selectedUpdateChannel,
+      ),
+  );
+  const unswitchedMachines = (appOffTrack ? 1 : 0) + unswitchedRemoteEnvironments.length;
+  const unswitchedTrackChannel: DesktopUpdateChannel = appOffTrack
+    ? localBuildChannel
+    : unswitchedRemoteEnvironments[0]?.serverConfig
+      ? desktopUpdateChannelOf(
+          unswitchedRemoteEnvironments[0].serverConfig.environment.serverVersion,
+        )
+      : selectedUpdateChannel === "latest"
+        ? "beta"
+        : "latest";
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- Reads initial Internal device enrollment status from the Electron preload bridge.
+  useEffect(() => {
+    if (!canQueryInternalRegistration) return;
+    const bridge = window.desktopBridge;
+    if (typeof bridge?.getInternalDeviceRegistration !== "function") return;
+    let active = true;
+    void bridge
+      .getInternalDeviceRegistration()
+      .then((nextState) => {
+        if (active) setInternalRegistration(nextState);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [canQueryInternalRegistration]);
+
+  const defaultRelayUrl =
+    internalRegistration?.registration?.relayOrigin ??
+    internalRegistration?.defaultRelayOrigin ??
+    "";
+  const relayUrl = relayUrlDraft ?? defaultRelayUrl;
+  const showInternalPanel =
+    canQueryInternalRegistration &&
+    (selectedUpdateChannel === "internal" ||
+      showInternalEnrollmentForm ||
+      internalRegistration?.registered === true);
+  const isInternalEnrolledView =
+    internalRegistration?.registered === true && !isReenrollingInternal;
+  const hasInternalAuthError =
+    selectedUpdateChannel === "internal" &&
+    (updateState?.unrecoverable === true || updateState?.status === "error");
+  const needsChannelSwitch = pendingInternalSwitch || selectedUpdateChannel !== "internal";
+  const canSubmitInternalEnrollment =
+    canRegisterInternalDevice && (!needsChannelSwitch || canSetUpdateChannel);
+  const displayedEnrollError =
+    enrollError ??
+    (!canRegisterInternalDevice
+      ? gt("Internal device registration is unavailable in this desktop build.")
+      : needsChannelSwitch && !canSetUpdateChannel
+        ? gt("Switching to the Internal update track is unavailable in this desktop build.")
+        : null);
+
+  const handleCancelInternalEnrollment = () => {
+    setShowInternalEnrollmentForm(false);
+    setIsReenrollingInternal(false);
+    setPendingInternalSwitch(false);
+    setRelayUrlDraft(null);
+    setEnrollmentToken("");
+    setEnrollError(null);
+  };
+
+  const handleEnrollInternal = async () => {
+    const submittedToken = enrollmentToken.trim();
+    setEnrollmentToken("");
+    if (isEnrollingInternal) return;
+    const bridge = window.desktopBridge;
+    const shouldSwitchToInternal = pendingInternalSwitch || selectedUpdateChannel !== "internal";
+    if (typeof bridge?.registerInternalDevice !== "function") {
+      setEnrollError(gt("Internal device registration is unavailable in this desktop build."));
+      return;
+    }
+    if (shouldSwitchToInternal && typeof bridge.setUpdateChannel !== "function") {
+      setEnrollError(
+        gt("Switching to the Internal update track is unavailable in this desktop build."),
+      );
+      return;
+    }
+    if (submittedToken.length === 0) return;
+
+    setIsEnrollingInternal(true);
+    setEnrollError(null);
+    try {
+      const trimmedRelayUrl = relayUrl.trim();
+      const nextRegistration = await bridge.registerInternalDevice({
+        ...(trimmedRelayUrl.length > 0 ? { relayUrl: trimmedRelayUrl } : {}),
+        enrollmentToken: submittedToken,
+      });
+      setInternalRegistration(nextRegistration);
+      setRelayUrlDraft(null);
+      setIsReenrollingInternal(false);
+      setShowInternalEnrollmentForm(false);
+      setPendingInternalSwitch(false);
+
+      if (shouldSwitchToInternal) {
+        if (typeof bridge.setUpdateChannel === "function") {
+          try {
+            await bridge.setUpdateChannel("internal", DIRECT_FEED_SWITCH_FLOOR_VERSION);
+          } catch (switchError) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt("Could not switch to {label}", {
+                  label: channelSwitchLabel("internal", messages),
+                }),
+                description:
+                  switchError instanceof Error
+                    ? (thrownErrorMessage(switchError, resolveMessage) ?? switchError.message)
+                    : gt("The update track did not change."),
+              }),
+            );
+          }
+        }
+      } else if (typeof bridge.checkForUpdate === "function") {
+        void bridge.checkForUpdate().catch(() => undefined);
+      }
+      setEnrollmentToken("");
+      setIsEnrollingInternal(false);
+    } catch (error) {
+      setEnrollError(
+        error instanceof Error
+          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          : gt("Could not enroll this device."),
+      );
+      setEnrollmentToken("");
+      setIsEnrollingInternal(false);
+    }
+  };
+
+  const handleDisconnectInternal = async () => {
+    const bridge = window.desktopBridge;
+    if (
+      typeof bridge?.clearInternalDeviceRegistration !== "function" ||
+      typeof bridge?.setUpdateChannel !== "function" ||
+      isDisconnectingInternal
+    ) {
+      return;
+    }
+    setIsDisconnectingInternal(true);
+    try {
+      const nextRegistration = await bridge.clearInternalDeviceRegistration({ revokeRemote: true });
+      setInternalRegistration(nextRegistration);
+      setShowInternalEnrollmentForm(false);
+      setIsReenrollingInternal(false);
+      setPendingInternalSwitch(false);
+      setRelayUrlDraft(null);
+      setEnrollmentToken("");
+      setEnrollError(null);
+      if (typeof bridge.getUpdateState === "function") {
+        void bridge.getUpdateState().catch(() => undefined);
+      }
+      setIsDisconnectingInternal(false);
+    } catch (error) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not disconnect device"),
+          description:
+            error instanceof Error
+              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+              : gt("Failed to clear Internal device credentials."),
+        }),
+      );
+      setIsDisconnectingInternal(false);
+    }
+  };
 
   const handleButtonClick = async () => {
     const bridge = window.desktopBridge;
@@ -343,7 +530,7 @@ function AboutVersionSection() {
         title={<AboutVersionTitle />}
         description={description}
         control={
-          !updateCenter?.supported ? (
+          hasDesktopBridge ? (
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -363,69 +550,267 @@ function AboutVersionSection() {
         }
       />
       {hasDesktopBridge ? (
-        <SettingsRow
-          {...setting("update-track")}
-          description={
-            unswitchedMachines > 0 ? (
-              <>
-                {gt(
-                  "{count, plural, one {{count} machine still runs {track}.} other {{count} machines still run {track}.}}",
-                  {
-                    count: unswitchedMachines,
-                    track: channelSwitchLabel(
-                      appOffTrack
-                        ? localBuildChannel
-                        : selectedUpdateChannel === "beta"
-                          ? "latest"
-                          : "beta",
-                      messages,
-                    ),
-                  },
-                )}{" "}
-                {/* The dialog moves what it can and says why it skips the rest. */}
-                <Button
-                  size="xs"
-                  variant="link"
-                  disabled={updateRun !== null}
-                  onClick={() => setSwitchChannel(selectedUpdateChannel)}
-                >
-                  <T>Review</T>
-                </Button>
-              </>
-            ) : (
-              gt(
-                "Switches this app and every connected machine whose database the target release supports.",
+        <>
+          <SettingsRow
+            {...setting("update-track")}
+            description={
+              unswitchedMachines > 0 ? (
+                <>
+                  {gt(
+                    "{count, plural, one {{count} machine still runs {track}.} other {{count} machines still run {track}.}}",
+                    {
+                      count: unswitchedMachines,
+                      track: channelSwitchLabel(unswitchedTrackChannel, messages),
+                    },
+                  )}{" "}
+                  {/* The dialog moves what it can and says why it skips the rest. */}
+                  <Button
+                    size="xs"
+                    variant="link"
+                    disabled={updateRun !== null || !canSetUpdateChannel}
+                    onClick={() => {
+                      if (!canSetUpdateChannel) return;
+                      setSwitchChannel(selectedUpdateChannel);
+                    }}
+                  >
+                    <T>Review</T>
+                  </Button>
+                </>
+              ) : (
+                gt(
+                  "Switches this app and every connected machine whose database the target release supports.",
+                )
               )
-            )
-          }
-          control={
-            <Select
-              value={selectedUpdateChannel}
-              onValueChange={(value) => {
-                if (value !== selectedUpdateChannel) {
-                  setSwitchChannel(value as DesktopUpdateChannel);
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-40"
-                aria-label={gt("Update track")}
-                disabled={switchChannel !== null || updateRun !== null}
+            }
+            control={
+              <Select
+                value={selectedUpdateChannel}
+                onValueChange={(value) => {
+                  const nextChannel = value as DesktopUpdateChannel;
+                  if (nextChannel === selectedUpdateChannel || !canSetUpdateChannel) return;
+                  if (nextChannel === "internal") {
+                    if (!supportsInternalChannelEnrollment) return;
+                    if (internalRegistration?.registered === true) {
+                      setSwitchChannel("internal");
+                    } else {
+                      setPendingInternalSwitch(true);
+                      setShowInternalEnrollmentForm(true);
+                      setIsReenrollingInternal(false);
+                      setEnrollError(null);
+                    }
+                    return;
+                  }
+                  setSwitchChannel(nextChannel);
+                }}
               >
-                <SelectValue>{channelSwitchLabel(selectedUpdateChannel, messages)}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem hideIndicator value="latest">
-                  <T>Stable</T>
-                </SelectItem>
-                <SelectItem hideIndicator value="beta">
-                  <T>Beta</T>
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-40"
+                  aria-label={gt("Update track")}
+                  disabled={switchChannel !== null || updateRun !== null}
+                >
+                  <SelectValue>{channelSwitchLabel(selectedUpdateChannel, messages)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem
+                    hideIndicator
+                    value="latest"
+                    disabled={!canSetUpdateChannel && selectedUpdateChannel !== "latest"}
+                  >
+                    <T>Stable</T>
+                  </SelectItem>
+                  <SelectItem
+                    hideIndicator
+                    value="beta"
+                    disabled={!canSetUpdateChannel && selectedUpdateChannel !== "beta"}
+                  >
+                    <T>Beta</T>
+                  </SelectItem>
+                  <SelectItem
+                    hideIndicator
+                    value="internal"
+                    disabled={
+                      !supportsInternalChannelEnrollment && selectedUpdateChannel !== "internal"
+                    }
+                  >
+                    {channelSwitchLabel("internal", messages)}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
+          {showInternalPanel ? (
+            <div className="px-3 pb-3 sm:px-4">
+              <div
+                className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-3.5"
+                data-testid="internal-device-access-panel"
+              >
+                {isInternalEnrolledView ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-foreground">
+                          {gt("Internal Release Relay")}
+                        </span>
+                        <Badge variant="outline">{gt("Enrolled")}</Badge>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {hasInternalAuthError ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isDisconnectingInternal || !canRegisterInternalDevice}
+                            onClick={() => {
+                              setIsReenrollingInternal(true);
+                              setShowInternalEnrollmentForm(true);
+                              setEnrollError(null);
+                            }}
+                          >
+                            {gt("Re-enroll")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-testid="internal-device-disconnect"
+                          disabled={
+                            isDisconnectingInternal ||
+                            !canClearInternalRegistration ||
+                            !canSetUpdateChannel
+                          }
+                          onClick={() => void handleDisconnectInternal()}
+                        >
+                          {isDisconnectingInternal ? gt("Disconnecting…") : gt("Disconnect")}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      {(internalRegistration.registration?.relayOrigin ??
+                      internalRegistration.configuredFeedUrl) ? (
+                        <p className="break-all">
+                          {gt("Relay URL: {url}", {
+                            url:
+                              internalRegistration.registration?.relayOrigin ??
+                              internalRegistration.configuredFeedUrl ??
+                              "",
+                          })}
+                        </p>
+                      ) : null}
+                      {internalRegistration.registration?.deviceId ? (
+                        <p className="break-all">
+                          {gt("Device ID: {deviceId}", {
+                            deviceId: internalRegistration.registration.deviceId,
+                          })}
+                        </p>
+                      ) : null}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-medium text-foreground">
+                        {gt("Internal Release Relay")}
+                      </span>
+                    </div>
+                    {internalRegistration && !internalRegistration.encryptionAvailable ? (
+                      <div className="space-y-2.5">
+                        <Alert variant="error">
+                          <AlertTitle>{gt("Credential encryption unavailable")}</AlertTitle>
+                          <AlertDescription>
+                            {gt(
+                              "OS credential encryption (safeStorage) is unavailable on this session, so Internal device tokens cannot be stored safely.",
+                            )}
+                          </AlertDescription>
+                        </Alert>
+                        {selectedUpdateChannel !== "internal" || isReenrollingInternal ? (
+                          <div className="flex items-center justify-end gap-2">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={handleCancelInternalEnrollment}
+                            >
+                              {gt("Cancel")}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <form
+                        className="space-y-2.5"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void handleEnrollInternal();
+                        }}
+                      >
+                        <div className="space-y-1.5">
+                          <Label htmlFor="internal-relay-url">{gt("Relay URL")}</Label>
+                          <Input
+                            id="internal-relay-url"
+                            type="url"
+                            placeholder="https://updates-internal.example.com"
+                            value={relayUrl}
+                            onChange={(event) => setRelayUrlDraft(event.target.value)}
+                            disabled={isEnrollingInternal}
+                            data-testid="internal-relay-url-input"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="internal-enrollment-token">
+                            {gt("Enrollment token")}
+                          </Label>
+                          <Input
+                            id="internal-enrollment-token"
+                            type="password"
+                            autoComplete="off"
+                            placeholder={gt("Paste enrollment token")}
+                            value={enrollmentToken}
+                            onChange={(event) => setEnrollmentToken(event.target.value)}
+                            disabled={isEnrollingInternal}
+                            data-testid="internal-enrollment-token-input"
+                          />
+                        </div>
+                        {displayedEnrollError ? (
+                          <p className="text-xs text-destructive" role="alert">
+                            {displayedEnrollError}
+                          </p>
+                        ) : null}
+                        <div className="flex items-center justify-end gap-2">
+                          {selectedUpdateChannel !== "internal" || isReenrollingInternal ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={isEnrollingInternal}
+                              onClick={handleCancelInternalEnrollment}
+                            >
+                              {gt("Cancel")}
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="default"
+                            data-testid="internal-enroll-submit"
+                            disabled={
+                              !canSubmitInternalEnrollment ||
+                              isEnrollingInternal ||
+                              enrollmentToken.trim().length === 0
+                            }
+                          >
+                            {isEnrollingInternal
+                              ? gt("Enrolling…")
+                              : selectedUpdateChannel === "internal"
+                                ? gt("Save & Reconnect")
+                                : gt("Enroll & Switch to Internal")}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : selectedHostedAppChannel ? (
         <SettingsRow
           {...setting("update-track")}

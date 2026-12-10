@@ -7,9 +7,11 @@ import {
   isOrchestrationV2WorkActive,
   isSubCoordinatorEligibleThread,
   isTaskChildLineage,
+  MessageId,
   OrchestratorMcpFailure,
   ProviderInstanceId,
   resolveThreadCoordinatorStrategy,
+  ThreadId,
   type CoordinatorReviewStage,
   type ModelObservationSource,
   type ModelSelection,
@@ -879,6 +881,8 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             explicitBinding,
             artifactScope,
             contentFingerprint: params.artifactVersion?.trim() || undefined,
+            deltaDiff: params.deltaDiff,
+            continueSameSession: params.continueSameSession,
             question,
             criteria: params.criteria,
             evidence: params.evidence,
@@ -951,12 +955,76 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             deepDispatcher: {
               dispatchDeep: Effect.fn("dispatchDeep")(function* (req) {
                 const delegateCmdId = CommandId.make(`${commandId}:deep:${req.attemptId}`);
+                const expectedStepKind = req.stage === "design" ? "review_plan" : "review_delivery";
+                const rawContinueId = req.continueChildThreadId?.trim();
+                if (rawContinueId) {
+                  const candidateChildId = ThreadId.make(rawContinueId);
+                  const existingChild = yield* threadManagement
+                    .getThreadRecords(candidateChildId, ["runs"])
+                    .pipe(Effect.option);
+                  if (
+                    Option.isSome(existingChild) &&
+                    existingChild.value.thread.deletedAt == null &&
+                    existingChild.value.thread.archivedAt == null &&
+                    existingChild.value.thread.lineage?.parentThreadId === threadId &&
+                    existingChild.value.thread.lineage?.relationshipToParent === "subagent" &&
+                    ThreadManagementService.latestActiveRun(existingChild.value) === undefined &&
+                    existingChild.value.thread.modelSelection?.instanceId ===
+                      req.target.instanceId &&
+                    existingChild.value.thread.modelSelection?.model.toLowerCase() ===
+                      req.target.model.toLowerCase()
+                  ) {
+                    const continued = yield* threadManagement
+                      .dispatch({
+                        type: "message.dispatch",
+                        createdBy: "agent",
+                        creationSource: "mcp",
+                        commandId: delegateCmdId,
+                        threadId: candidateChildId,
+                        senderThreadId: threadId,
+                        messageId: MessageId.make(`${delegateCmdId}:msg`),
+                        text: req.packet,
+                        attachments: [],
+                        modelSelection: req.target,
+                        coordinatorTaskId: req.taskId,
+                        coordinatorStepKind: expectedStepKind,
+                        expectedTarget: req.target,
+                        expectedTargetSource: "review_only",
+                        dispatchMode: { type: "start_immediately" },
+                      })
+                      .pipe(Effect.option);
+                    if (Option.isSome(continued)) {
+                      const followUpEvent = [...continued.value.storedEvents]
+                        .reverse()
+                        .find(
+                          (entry) =>
+                            entry.event.type === "subagent.updated" &&
+                            entry.event.payload.childThreadId === candidateChildId,
+                        );
+                      const followUpSubagent =
+                        followUpEvent && followUpEvent.event.type === "subagent.updated"
+                          ? followUpEvent.event.payload
+                          : undefined;
+                      if (followUpSubagent?.id && followUpSubagent.childThreadId) {
+                        return {
+                          reviewRunId: followUpSubagent.id,
+                          childThreadId: followUpSubagent.childThreadId,
+                          continuedSameSession: true,
+                        };
+                      }
+                    }
+                  }
+                }
+
+                const freshCmdId = rawContinueId
+                  ? CommandId.make(`${delegateCmdId}:fresh`)
+                  : delegateCmdId;
                 const dispatched = yield* threadManagement
                   .dispatch({
                     type: "delegated_task.request",
                     createdBy: "agent",
                     creationSource: "mcp",
-                    commandId: delegateCmdId,
+                    commandId: freshCmdId,
                     parentThreadId: threadId,
                     parentRunId: activeRun.id,
                     parentNodeId: activeRun.rootNodeId!,
@@ -968,7 +1036,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                     sandboxPolicy: req.sandboxPolicy,
                     approvalPolicy: req.approvalPolicy,
                     coordinatorTaskId: req.taskId,
-                    coordinatorStepKind: req.stage === "design" ? "review_plan" : "review_delivery",
+                    coordinatorStepKind: expectedStepKind,
                     expectedTarget: req.target,
                     expectedTargetSource: "review_only",
                     completionWake: "always",
@@ -994,18 +1062,26 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                 return {
                   reviewRunId: subagent.id,
                   childThreadId: subagent.childThreadId,
+                  continuedSameSession: false,
                 };
               }),
             },
             checkPendingReviewRunLive: (pendingReceipt) =>
               threadManagement.getThreadRecords(threadId, ["subagents"]).pipe(
                 Effect.map((fresh) => {
-                  const sub = fresh.subagents.find(
-                    (candidate) =>
-                      candidate.id === pendingReceipt.reviewRunId ||
-                      (pendingReceipt.childThreadId != null &&
-                        candidate.childThreadId === pendingReceipt.childThreadId),
-                  );
+                  const sub =
+                    (pendingReceipt.reviewRunId != null
+                      ? fresh.subagents.find(
+                          (candidate) => candidate.id === pendingReceipt.reviewRunId,
+                        )
+                      : undefined) ??
+                    (pendingReceipt.childThreadId != null
+                      ? [...fresh.subagents]
+                          .reverse()
+                          .find(
+                            (candidate) => candidate.childThreadId === pendingReceipt.childThreadId,
+                          )
+                      : undefined);
                   if (!sub) return "missing" as const;
                   if (isOrchestrationV2WorkActive(sub.status)) {
                     return "live" as const;
@@ -1060,6 +1136,12 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               providerCalls: outcome.providerCalls,
               reused: outcome.reused,
               joinedInFlight: outcome.joinedInFlight,
+              roundOrdinal: outcome.roundOrdinal ?? null,
+              maxPolicyRounds: outcome.maxPolicyRounds ?? null,
+              continuedSameSession: outcome.continuedSameSession ?? false,
+              stopRedispatching: outcome.stopRedispatching ?? false,
+              escalatedToUser: outcome.escalatedToUser ?? false,
+              unresolvedBlockingFindings: outcome.unresolvedBlockingFindings ?? [],
               stopAfterDesignSignOff: outcome.stopAfterDesignSignOff,
               missingEvidence: outcome.missingEvidence,
               blockedCode: outcome.blockedCode ?? null,
@@ -1115,21 +1197,31 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               ) ?? null)
           : null;
 
+        const matchesSubagentMeta = (sub: (typeof records.subagents)[number]) =>
+          sub.coordinatorStepKind === expectedStepKind &&
+          (sub.coordinatorTaskId === undefined || sub.coordinatorTaskId === reviewTaskId) &&
+          (matchedReceipt?.providerInstanceId == null ||
+            sub.providerInstanceId === matchedReceipt.providerInstanceId) &&
+          (matchedReceipt?.model == null ||
+            sub.model === matchedReceipt.model ||
+            sub.modelSelection?.model === matchedReceipt.model);
         const matchedSubagent =
           matchedReceipt !== null
-            ? (records.subagents.find(
-                (sub) =>
-                  (sub.id === matchedReceipt.reviewRunId ||
-                    (matchedReceipt.childThreadId != null &&
-                      sub.childThreadId === matchedReceipt.childThreadId)) &&
-                  sub.coordinatorStepKind === expectedStepKind &&
-                  (sub.coordinatorTaskId === undefined || sub.coordinatorTaskId === reviewTaskId) &&
-                  (matchedReceipt.providerInstanceId == null ||
-                    sub.providerInstanceId === matchedReceipt.providerInstanceId) &&
-                  (matchedReceipt.model == null ||
-                    sub.model === matchedReceipt.model ||
-                    sub.modelSelection?.model === matchedReceipt.model),
-              ) ?? null)
+            ? ((matchedReceipt.reviewRunId != null
+                ? records.subagents.find(
+                    (sub) => sub.id === matchedReceipt.reviewRunId && matchesSubagentMeta(sub),
+                  )
+                : undefined) ??
+              (matchedReceipt.childThreadId != null
+                ? [...records.subagents]
+                    .reverse()
+                    .find(
+                      (sub) =>
+                        sub.childThreadId === matchedReceipt.childThreadId &&
+                        matchesSubagentMeta(sub),
+                    )
+                : undefined) ??
+              null)
             : null;
 
         let observedModel: string | null = null;
@@ -1237,6 +1329,19 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
           });
         }
 
+        const verifiedParsedVerdict =
+          hostVerifiedRun && parsedSubagentVerdict !== null && parsedSubagentVerdict.ok
+            ? parsedSubagentVerdict.parsed
+            : null;
+        const subagentDowngradedNonBlocking =
+          verifiedParsedVerdict !== null &&
+          verifiedParsedVerdict.verdict === "pass" &&
+          verifiedParsedVerdict.downgradedNonBlockingVerdict === true;
+        const effectiveReviewStatus =
+          reviewStatus === "changes_requested" && subagentDowngradedNonBlocking
+            ? ("passed" as const)
+            : reviewStatus;
+
         const recordSettings = Option.isSome(settingsOption)
           ? yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
@@ -1254,10 +1359,40 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             : undefined,
           resolvedBindingRevision: params.resolvedBindingRevision,
           protocolRevision: params.protocolRevision,
-          status: reviewStatus,
-          verdictSummary: params.summary ?? `${stage} review (${reviewStatus}).`,
-          blockingFindings: params.findings,
-          missingEvidence: params.missingEvidence,
+          status: effectiveReviewStatus,
+          verdictSummary:
+            params.summary ??
+            verifiedParsedVerdict?.summary ??
+            `${stage} review (${effectiveReviewStatus}).`,
+          findings:
+            verifiedParsedVerdict && verifiedParsedVerdict.findings.length > 0
+              ? verifiedParsedVerdict.findings
+              : undefined,
+          blockingFindings:
+            effectiveReviewStatus === "passed"
+              ? []
+              : verifiedParsedVerdict && verifiedParsedVerdict.blockingFindings.length > 0
+                ? verifiedParsedVerdict.blockingFindings
+                : params.findings,
+          advisoryFindings:
+            verifiedParsedVerdict && verifiedParsedVerdict.advisoryFindings.length > 0
+              ? verifiedParsedVerdict.advisoryFindings
+              : subagentDowngradedNonBlocking && params.findings && params.findings.length > 0
+                ? params.findings
+                : undefined,
+          coveredCriteria:
+            verifiedParsedVerdict && verifiedParsedVerdict.coveredCriteria.length > 0
+              ? verifiedParsedVerdict.coveredCriteria
+              : undefined,
+          inspectedDependencies:
+            verifiedParsedVerdict && verifiedParsedVerdict.inspectedDependencies.length > 0
+              ? verifiedParsedVerdict.inspectedDependencies
+              : undefined,
+          missingEvidence:
+            params.missingEvidence ??
+            (verifiedParsedVerdict && verifiedParsedVerdict.missingEvidence.length > 0
+              ? verifiedParsedVerdict.missingEvidence
+              : undefined),
           currentDependencyVersions: params.dependencyVersions,
           currentArtifactFingerprint: params.currentArtifactFingerprint,
           requireCurrentArtifactFreshness: true,
@@ -1267,7 +1402,7 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
                 model: params.model!.trim(),
               }
             : (matchedReceipt?.resolvedBinding ?? undefined),
-          reviewRunId: hasReviewRunId ? trimmedRunId : undefined,
+          reviewRunId: matchedReceipt?.reviewRunId ?? (hasReviewRunId ? trimmedRunId : undefined),
           childThreadId: matchedSubagent?.childThreadId ?? matchedReceipt?.childThreadId ?? null,
           verifiedPendingReceipt: matchedReceipt,
           hostVerifiedRun,
@@ -1309,6 +1444,10 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
             effectiveMode: recorded.effectivePolicy,
             method: recorded.method,
             trigger: recorded.trigger,
+            roundOrdinal: recorded.roundOrdinal ?? null,
+            maxPolicyRounds: recorded.maxPolicyRounds ?? null,
+            stopRedispatching: recorded.stopRedispatching ?? false,
+            escalatedToUser: recorded.escalatedToUser ?? false,
             stopAfterPlanDelivery: recorded.stopAfterPlanDelivery,
             record: recorded.record,
           },
@@ -1318,7 +1457,11 @@ export const layer = McpToolAccess.toLayer(CoByteControlToolkit, {
               ? `Reused matching ${stage} ${recorded.method} review (${recorded.record?.originalReviewId ?? recorded.record?.reviewId}) with zero additional provider calls.`
               : recorded.stale
                 ? `Recorded late ${stage} review for ${artifactVersion} as stale against current artifact.`
-                : `Recorded ${stage} review (${recorded.record?.status ?? reviewStatus}) for artifact "${artifactVersion}".`,
+                : recorded.escalatedToUser
+                  ? `Recorded ${stage} review (${recorded.record?.status ?? effectiveReviewStatus}) at round ${recorded.roundOrdinal}/${recorded.maxPolicyRounds} with unresolved blocking findings. Automatic re-review is halted (stopRedispatching=true); present the remaining blocking findings and options to the user for decision.`
+                  : recorded.stopRedispatching
+                    ? `Recorded ${stage} review (${recorded.record?.status ?? effectiveReviewStatus}) for artifact "${artifactVersion}" (non-blocking advisory findings only; polish locally if worthwhile without dispatching another review round).`
+                    : `Recorded ${stage} review (${recorded.record?.status ?? effectiveReviewStatus}) for artifact "${artifactVersion}".`,
         };
       }
 

@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "CoByte uses the camera to scan pairing QR codes from your CoByte desktop host.";
+"NSLocalNetworkUsageDescription" = "CoByte uses the local network to connect directly to your paired CoByte desktop host on the same Wi-Fi.";
+"NSMicrophoneUsageDescription" = "CoByte uses the microphone for hands-free voice dictation into the prompt composer.";
+"NSPhotoLibraryUsageDescription" = "CoByte accesses your selected photos so you can attach screenshots and images to agent conversations.";
+"NSSpeechRecognitionUsageDescription" = "CoByte uses speech recognition to transcribe your voice prompts into text.";

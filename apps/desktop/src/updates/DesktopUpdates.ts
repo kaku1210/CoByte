@@ -1,9 +1,16 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Reads hostname for enrollment and read-only SQLite migration head.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodeSqlite from "node:sqlite";
+
 import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
   DesktopUpdateChannelSchema,
   DesktopChannelVisibility,
+  InternalDeviceRegistrationRequest,
+  InternalDeviceRegistrationResponse,
   desktopUpdaterChannel,
   normalizeDesktopUpdateChannel,
   type DesktopRuntimeInfo,
@@ -11,12 +18,15 @@ import {
   type DesktopUpdateChannel,
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
+  type InternalDeviceEnrollmentInput,
+  type InternalDeviceRegistrationState,
 } from "@cobyte/contracts";
 import { errorTag } from "@cobyte/shared/observability";
 import { COBYTE_GITHUB_REPOSITORY } from "@cobyte/shared/cobytePaths";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -30,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
@@ -38,12 +49,14 @@ import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { m } from "../i18n/messages.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -86,6 +99,7 @@ const UpdateInfo = Schema.Struct({
   releaseName: Schema.optional(Schema.NullOr(Schema.String)),
   releaseDate: Schema.optional(Schema.String),
   downloadedFile: Schema.optional(Schema.String),
+  databaseMigration: Schema.optional(Schema.Unknown),
 });
 
 const DownloadProgressInfo = Schema.Struct({
@@ -108,6 +122,10 @@ const decodeChannelManifest = Schema.decodeUnknownOption(
     version: Schema.String,
     buildTimestamp: Schema.String,
     channelVisibility: DesktopChannelVisibility,
+    databaseMigration: Schema.optionalKey(
+      Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    ),
+    releaseNotes: Schema.optionalKey(Schema.NullOr(Schema.String)),
     artifacts: Schema.Array(
       Schema.Struct({
         platform: Schema.String,
@@ -121,6 +139,173 @@ const decodeChannelManifest = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeInternalRegistrationResponse = Schema.decodeUnknownOption(
+  InternalDeviceRegistrationResponse,
+);
+const encodeInternalRegistrationRequestJson = Schema.encodeEffect(
+  Schema.fromJsonString(InternalDeviceRegistrationRequest),
+);
+const encodeInternalRevokeRequestJson = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ deviceId: Schema.String })),
+);
+
+const INTERNAL_REGISTER_TIMEOUT_MS = 15_000;
+const INTERNAL_REVOKE_TIMEOUT_MS = 5_000;
+
+/** Injectable fetch used for Internal Release Relay enrollment and revocation HTTP requests. */
+export const InternalRelayFetch = Context.Reference<
+  (input: string, init?: RequestInit) => Promise<Response>
+>("@cobyte/desktop/updates/InternalRelayFetch", {
+  defaultValue: () => (input, init) => Electron.net.fetch(input, init),
+});
+
+/** Test override for allowing loopback HTTP Internal Release Relay URLs. */
+export const InternalRelayLoopbackAllowed = Context.Reference<boolean | undefined>(
+  "@cobyte/desktop/updates/InternalRelayLoopbackAllowed",
+  {
+    defaultValue: () => undefined,
+  },
+);
+
+export type LocalDatabaseMigrationInspection =
+  | { readonly status: "absent" }
+  | { readonly status: "ok"; readonly maxMigration: number }
+  | { readonly status: "error"; readonly message: string; readonly maxMigration?: number };
+
+export type ManagedDatabaseTarget =
+  | { readonly kind: "path"; readonly label: string; readonly path: string }
+  | { readonly kind: "error"; readonly label: string; readonly message: string };
+
+export function buildWslStateDatabaseUncPath(
+  distro: string,
+  linuxBaseDir: string,
+  stateSubdir: "userdata" | "dev",
+): string {
+  const normalizedBase = linuxBaseDir.replace(/\/+$/, "");
+  const linuxPath = `${normalizedBase}/${stateSubdir}/statev2.sqlite`;
+  return `\\\\wsl.localhost\\${distro}${linuxPath.replaceAll("/", "\\")}`;
+}
+
+export function aggregateDatabaseMigrationInspections(
+  inspections: ReadonlyArray<LocalDatabaseMigrationInspection>,
+): LocalDatabaseMigrationInspection {
+  let maxMigration: number | undefined;
+  let firstError: string | undefined;
+  for (const inspection of inspections) {
+    if (inspection.status === "error") {
+      firstError ??= inspection.message;
+      if (inspection.maxMigration !== undefined) {
+        maxMigration =
+          maxMigration === undefined
+            ? inspection.maxMigration
+            : Math.max(maxMigration, inspection.maxMigration);
+      }
+      continue;
+    }
+    if (inspection.status === "ok") {
+      maxMigration =
+        maxMigration === undefined
+          ? inspection.maxMigration
+          : Math.max(maxMigration, inspection.maxMigration);
+    }
+  }
+  if (firstError !== undefined) {
+    return maxMigration === undefined
+      ? { status: "error", message: firstError }
+      : { status: "error", message: firstError, maxMigration };
+  }
+  return maxMigration === undefined ? { status: "absent" } : { status: "ok", maxMigration };
+}
+
+function parseOptionalDatabaseMigration(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function inspectLocalSqliteDatabaseMigration(
+  databasePath: string,
+): LocalDatabaseMigrationInspection {
+  try {
+    NodeFS.statSync(databasePath);
+  } catch (cause) {
+    const code =
+      typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
+    if (code === "ENOENT") {
+      return { status: "absent" };
+    }
+    return {
+      status: "error",
+      message: describeUpdateErrorCause(cause),
+    };
+  }
+
+  let db: NodeSqlite.DatabaseSync;
+  try {
+    db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+  } catch (cause) {
+    return {
+      status: "error",
+      message: describeUpdateErrorCause(cause),
+    };
+  }
+
+  try {
+    db.exec("PRAGMA busy_timeout = 0");
+    const hasTable = db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
+      )
+      .get();
+    if (hasTable === undefined) {
+      return { status: "ok", maxMigration: 0 };
+    }
+    const row = db.prepare("SELECT MAX(migration_id) AS head FROM effect_sql_migrations").get() as
+      | { readonly head?: unknown }
+      | undefined;
+    if (row?.head === null || row?.head === undefined) {
+      return { status: "ok", maxMigration: 0 };
+    }
+    if (typeof row.head === "number" && Number.isInteger(row.head) && row.head >= 0) {
+      return { status: "ok", maxMigration: row.head };
+    }
+    return {
+      status: "error",
+      message: "Local effect_sql_migrations table reported an invalid migration_id.",
+    };
+  } catch (cause) {
+    return {
+      status: "error",
+      message: describeUpdateErrorCause(cause),
+    };
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Read-only handle has nothing to flush.
+    }
+  }
+}
+
+/** Injectable reader for the local server SQLite database migration state. */
+export const LocalDatabaseMigrationReader = Context.Reference<
+  (databasePath: string) => LocalDatabaseMigrationInspection
+>("@cobyte/desktop/updates/LocalDatabaseMigrationReader", {
+  defaultValue: () => inspectLocalSqliteDatabaseMigration,
+});
+
+/** Optional override for resolving all managed SQLite database targets (native + WSL). */
+export const ManagedDatabaseTargetsResolver = Context.Reference<
+  Effect.Effect<ReadonlyArray<ManagedDatabaseTarget>> | undefined
+>("@cobyte/desktop/updates/ManagedDatabaseTargetsResolver", {
+  defaultValue: () => undefined,
+});
+
+/** Optional resolver returning the database migration floor supported by a Stable candidate release. */
+export const StableReleaseDatabaseMigrationResolver = Context.Reference<
+  (version: string) => number | undefined
+>("@cobyte/desktop/updates/StableReleaseDatabaseMigrationResolver", {
+  defaultValue: () => () => undefined,
+});
+
 const isJsonChannel = (channel: DesktopUpdateChannel): channel is "beta" | "internal" =>
   channel === "beta" || channel === "internal";
 
@@ -128,6 +313,8 @@ const desktopReleaseVersion = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
 
 const isUpdateFeedFailure = Schema.is(ElectronUpdater.ElectronUpdateFeedError);
 const updateFeedFailure = (cause: unknown) => (isUpdateFeedFailure(cause) ? cause : undefined);
+const isChecksumMismatchCause = (cause: unknown) =>
+  cause instanceof Error && "code" in cause && cause.code === "ERR_CHECKSUM_MISMATCH";
 
 const currentIsoTimestamp = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
@@ -158,6 +345,11 @@ export class DesktopUpdateChannelPersistenceError extends Schema.TaggedError<Des
 export class DesktopUpdateChannelSwitchError extends Schema.TaggedError<DesktopUpdateChannelSwitchError>()(
   "DesktopUpdateChannelSwitchError",
   { channel: DesktopUpdateChannelSchema, message: Schema.String },
+) {}
+
+export class DesktopInternalDeviceRegistrationError extends Schema.TaggedError<DesktopInternalDeviceRegistrationError>()(
+  "DesktopInternalDeviceRegistrationError",
+  { message: Schema.String },
 ) {}
 
 export class DesktopUpdatePollerError extends Schema.TaggedError<DesktopUpdatePollerError>()(
@@ -247,6 +439,13 @@ export class DesktopUpdates extends Context.Service<
     readonly installPrepared: (
       expectedVersion: string,
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
+    readonly getInternalDeviceRegistration: Effect.Effect<InternalDeviceRegistrationState>;
+    readonly registerInternalDevice: (
+      input: InternalDeviceEnrollmentInput,
+    ) => Effect.Effect<InternalDeviceRegistrationState, DesktopInternalDeviceRegistrationError>;
+    readonly clearInternalDeviceRegistration: (options?: {
+      readonly revokeRemote?: boolean | undefined;
+    }) => Effect.Effect<InternalDeviceRegistrationState, DesktopInternalDeviceRegistrationError>;
   }
 >()("@cobyte/desktop/updates/DesktopUpdates") {}
 
@@ -403,18 +602,487 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
-  const buildTrack = yield* DesktopAppSettings.readPackagedBuildChannel(environment, fileSystem);
+  const maybeSafeStorage = yield* Effect.serviceOption(ElectronSafeStorage.ElectronSafeStorage);
+  const maybeWslEnvironment = yield* Effect.serviceOption(
+    DesktopWslEnvironment.DesktopWslEnvironment,
+  );
+  const relayFetch = yield* InternalRelayFetch;
+  const loopbackAllowedOverride = yield* InternalRelayLoopbackAllowed;
+  const readLocalDatabaseMigration = yield* LocalDatabaseMigrationReader;
+  const customManagedDatabaseTargetsResolver = yield* ManagedDatabaseTargetsResolver;
+  const resolveStableReleaseDatabaseMigration = yield* StableReleaseDatabaseMigrationResolver;
+  const allowLoopbackInternalRelay = () =>
+    ElectronUpdater.isLoopbackInternalRelayAllowed(loopbackAllowedOverride);
+  const localDatabasePath = environment.path.join(environment.stateDir, "statev2.sqlite");
+
+  const resolveManagedDatabaseTargets: Effect.Effect<ReadonlyArray<ManagedDatabaseTarget>> =
+    customManagedDatabaseTargetsResolver !== undefined
+      ? customManagedDatabaseTargetsResolver
+      : Effect.gen(function* () {
+          const targets: ManagedDatabaseTarget[] = [
+            { kind: "path", label: "local", path: localDatabasePath },
+          ];
+          if (environment.platform !== "win32") {
+            return targets;
+          }
+
+          const settings = yield* desktopSettings.get;
+          const instances = yield* pool.list;
+          const runningWslConfigs: Array<{
+            readonly distro: string;
+            readonly cobyteHome: string | null | undefined;
+          }> = [];
+          let hasWslPoolInstance = false;
+          for (const instance of instances) {
+            if (instance.id.startsWith("wsl:")) {
+              hasWslPoolInstance = true;
+            }
+            const currentConfig = yield* instance.currentConfig;
+            if (Option.isSome(currentConfig) && currentConfig.value.runningDistro !== undefined) {
+              runningWslConfigs.push({
+                distro: currentConfig.value.runningDistro,
+                cobyteHome: currentConfig.value.wslCoByteHome,
+              });
+            }
+          }
+
+          const wslConfigured =
+            settings.wslBackendEnabled || settings.wslOnly || settings.wslDistro !== null;
+          const wslRelevant = wslConfigured || runningWslConfigs.length > 0 || hasWslPoolInstance;
+          if (!wslRelevant) {
+            return targets;
+          }
+
+          if (Option.isNone(maybeWslEnvironment)) {
+            targets.push({
+              kind: "error",
+              label: "wsl",
+              message: "WSL environment service is unavailable to inspect the WSL database schema.",
+            });
+            return targets;
+          }
+
+          const wslEnv = maybeWslEnvironment.value;
+
+          const distrosToInspect: Array<{
+            readonly distro: string;
+            readonly cobyteHome?: string | null;
+          }> = [];
+          const seenDistros = new Set<string>();
+          for (const running of runningWslConfigs) {
+            const key = running.distro.toLowerCase();
+            if (seenDistros.has(key)) continue;
+            seenDistros.add(key);
+            distrosToInspect.push(
+              running.cobyteHome === undefined
+                ? { distro: running.distro }
+                : { distro: running.distro, cobyteHome: running.cobyteHome },
+            );
+          }
+
+          // Cold-start `isAvailable` may cache false on timeout, so always probe distros when WSL is configured.
+          if (wslConfigured || distrosToInspect.length === 0) {
+            const distroProbe = yield* wslEnv.probeDistros.pipe(
+              Effect.map((distros) => ({ ok: true as const, distros })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (!distroProbe.ok) {
+              targets.push({
+                kind: "error",
+                label: "wsl",
+                message: `Could not list WSL distributions: ${distroProbe.error.message}`,
+              });
+            } else {
+              const matchedDistro = settings.wslDistro
+                ? (distroProbe.distros.find(
+                    (installed) =>
+                      installed.name.toLowerCase() === settings.wslDistro?.toLowerCase(),
+                  )?.name ?? null)
+                : (distroProbe.distros.find((installed) => installed.isDefault)?.name ?? null);
+              if (matchedDistro !== null && !seenDistros.has(matchedDistro.toLowerCase())) {
+                seenDistros.add(matchedDistro.toLowerCase());
+                distrosToInspect.push({ distro: matchedDistro });
+              }
+            }
+          }
+
+          for (const entry of distrosToInspect) {
+            let cobyteHome: string | null;
+            if (entry.cobyteHome !== undefined) {
+              cobyteHome = entry.cobyteHome;
+            } else {
+              const runtimeProbe = yield* wslEnv.probeRuntime(entry.distro);
+              if (!runtimeProbe.ok) {
+                targets.push({
+                  kind: "error",
+                  label: `wsl:${entry.distro}`,
+                  message: `Could not inspect WSL runtime environment for ${entry.distro}: ${runtimeProbe.reason}`,
+                });
+                continue;
+              }
+              cobyteHome = runtimeProbe.cobyteHome;
+            }
+
+            let linuxBaseDir: string;
+            if (cobyteHome !== null) {
+              linuxBaseDir = cobyteHome;
+            } else {
+              const userHome = yield* wslEnv.getUserHome(entry.distro);
+              if (Option.isNone(userHome)) {
+                targets.push({
+                  kind: "error",
+                  label: `wsl:${entry.distro}`,
+                  message: `Could not resolve WSL home directory for ${entry.distro}.`,
+                });
+                continue;
+              }
+              linuxBaseDir = `${userHome.value.replace(/\/+$/, "")}/.cobyte`;
+            }
+
+            const stateSubdir =
+              Option.isSome(environment.devServerUrl) && cobyteHome === null ? "dev" : "userdata";
+            targets.push({
+              kind: "path",
+              label: `wsl:${entry.distro}`,
+              path: buildWslStateDatabaseUncPath(entry.distro, linuxBaseDir, stateSubdir),
+            });
+          }
+
+          return targets;
+        });
+
+  let latestManagedDatabaseTargets: ReadonlyArray<ManagedDatabaseTarget> = [
+    { kind: "path", label: "local", path: localDatabasePath },
+  ];
+
+  const inspectManagedDatabaseTargetsSync = (
+    targets: ReadonlyArray<ManagedDatabaseTarget>,
+  ): LocalDatabaseMigrationInspection =>
+    aggregateDatabaseMigrationInspections(
+      targets.map((target) =>
+        target.kind === "error"
+          ? { status: "error", message: target.message }
+          : readLocalDatabaseMigration(target.path),
+      ),
+    );
+
+  const refreshManagedDatabaseTargets = resolveManagedDatabaseTargets.pipe(
+    Effect.tap((targets) =>
+      Effect.sync(() => {
+        latestManagedDatabaseTargets = targets;
+      }),
+    ),
+  );
+
+  const inspectManagedDatabases = refreshManagedDatabaseTargets.pipe(
+    Effect.map(inspectManagedDatabaseTargetsSync),
+  );
+
+  const versionDatabaseMigrationsRef = yield* Ref.make<ReadonlyMap<string, number | undefined>>(
+    new Map(),
+  );
+
+  const recordVersionDatabaseMigration = (version: string, migration: number | undefined) =>
+    Ref.update(versionDatabaseMigrationsRef, (current) => {
+      const next = new Map(current);
+      next.set(version, migration);
+      return next;
+    });
+
+  const evaluateDatabaseMigrationCompatibility = (args: {
+    readonly channel: DesktopUpdateChannel;
+    readonly targetVersion: string;
+    readonly targetDatabaseMigration: number | null | undefined;
+    readonly localDatabase: LocalDatabaseMigrationInspection;
+  }): string | null => {
+    const isDowngrade = compareSemverVersions(args.targetVersion, environment.appVersion) < 0;
+    const { localDatabase, targetDatabaseMigration } = args;
+    const knownMaxMigration =
+      localDatabase.status === "ok"
+        ? localDatabase.maxMigration
+        : localDatabase.status === "error"
+          ? localDatabase.maxMigration
+          : undefined;
+
+    if (
+      typeof targetDatabaseMigration === "number" &&
+      knownMaxMigration !== undefined &&
+      targetDatabaseMigration < knownMaxMigration
+    ) {
+      return m(
+        msg(
+          "This {channel} build supports database schema {target}, which is older than this machine's database ({current}).",
+        ),
+        {
+          channel: trackLabel(args.channel),
+          target: String(targetDatabaseMigration),
+          current: String(knownMaxMigration),
+        },
+      );
+    }
+
+    if (typeof targetDatabaseMigration === "number") {
+      if (localDatabase.status === "absent" || localDatabase.status === "ok") return null;
+      if (isDowngrade) {
+        return m(
+          msg(
+            "Could not verify this machine's local database schema before downgrading to {channel} ({reason}).",
+          ),
+          {
+            channel: trackLabel(args.channel),
+            reason: localDatabase.message,
+          },
+        );
+      }
+      return null;
+    }
+
+    if (!isDowngrade) return null;
+    if (localDatabase.status === "absent") return null;
+    if (localDatabase.status === "ok") {
+      if (localDatabase.maxMigration === 0) return null;
+      return m(
+        msg(
+          "This {channel} build does not declare its database schema version and cannot downgrade from this machine's database ({current}).",
+        ),
+        {
+          channel: trackLabel(args.channel),
+          current: String(localDatabase.maxMigration),
+        },
+      );
+    }
+    return m(
+      msg(
+        "Could not verify this machine's local database schema before downgrading to {channel} ({reason}).",
+      ),
+      {
+        channel: trackLabel(args.channel),
+        reason: localDatabase.message,
+      },
+    );
+  };
+
+  const checkDatabaseCompatibilityForVersion = Effect.fn(
+    "desktop.updates.checkDatabaseCompatibilityForVersion",
+  )(function* (args: {
+    readonly channel: DesktopUpdateChannel;
+    readonly targetVersion: string;
+    readonly targetDatabaseMigration: unknown;
+  }) {
+    const resolvedTargetMigration =
+      parseOptionalDatabaseMigration(args.targetDatabaseMigration) ??
+      (isJsonChannel(args.channel)
+        ? undefined
+        : resolveStableReleaseDatabaseMigration(args.targetVersion));
+    const isDowngrade = compareSemverVersions(args.targetVersion, environment.appVersion) < 0;
+    if (!isDowngrade && resolvedTargetMigration === undefined) {
+      return null;
+    }
+    const localDatabase = yield* inspectManagedDatabases;
+    return evaluateDatabaseMigrationCompatibility({
+      channel: args.channel,
+      targetVersion: args.targetVersion,
+      targetDatabaseMigration: resolvedTargetMigration,
+      localDatabase,
+    });
+  });
+  const packagedBuildInfo = yield* DesktopAppSettings.readPackagedBuildInfo(
+    environment,
+    fileSystem,
+  );
+  const buildTrack = Option.match(packagedBuildInfo, {
+    onNone: () => environment.defaultDesktopSettings.updateChannel,
+    onSome: (info) => info.channel ?? environment.defaultDesktopSettings.updateChannel,
+  });
+  const packagedBuildRepository = Option.match(packagedBuildInfo, {
+    onNone: () => undefined,
+    onSome: (info) => info.repository,
+  });
   const buildChannel = normalizeDesktopUpdateChannel(buildTrack);
   const mockUpdates = config.mockUpdates;
 
+  const isTokenEncryptionAvailable = Option.match(maybeSafeStorage, {
+    onNone: () =>
+      Effect.sync(() =>
+        ElectronSafeStorage.isInternalTokenEncryptionAvailable(environment.platform),
+      ),
+    onSome: (safeStorage) =>
+      safeStorage.isEncryptionAvailable.pipe(
+        Effect.flatMap((available) => {
+          if (!available) return Effect.succeed(false);
+          if (environment.platform !== "linux") return Effect.succeed(true);
+          return safeStorage.selectedStorageBackend.pipe(
+            Effect.map((backend) => Option.getOrUndefined(backend) !== "basic_text"),
+          );
+        }),
+        Effect.orElseSucceed(() => false),
+      ),
+  });
+
+  const encryptInternalToken = Effect.fn("desktop.updates.encryptInternalToken")(function* (
+    plaintext: string,
+  ) {
+    const validated = yield* Effect.try({
+      try: () => ElectronSafeStorage.validatePlaintextInternalDeviceToken(plaintext),
+      catch: (cause) =>
+        new DesktopInternalDeviceRegistrationError({
+          message: cause instanceof Error ? cause.message : "Invalid Internal device token.",
+        }),
+    });
+    if (!(yield* isTokenEncryptionAvailable)) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message:
+          "OS keychain encryption is unavailable on this machine; cannot store Internal device credentials safely.",
+      });
+    }
+    return yield* Option.match(maybeSafeStorage, {
+      onNone: () =>
+        Effect.try({
+          try: () =>
+            ElectronSafeStorage.encryptInternalDeviceToken(validated, environment.platform),
+          catch: (cause) =>
+            new DesktopInternalDeviceRegistrationError({
+              message:
+                cause instanceof Error
+                  ? cause.message
+                  : "Failed to encrypt the Internal device token.",
+            }),
+        }),
+      onSome: (safeStorage) =>
+        safeStorage.encryptString(validated).pipe(
+          Effect.map(ElectronSafeStorage.encodeInternalDeviceTokenCiphertext),
+          Effect.mapError(
+            () =>
+              new DesktopInternalDeviceRegistrationError({
+                message: "Failed to encrypt the Internal device token.",
+              }),
+          ),
+        ),
+    });
+  });
+
+  const decryptInternalToken = Effect.fn("desktop.updates.decryptInternalToken")(function* (
+    ciphertext: ElectronSafeStorage.InternalDeviceTokenCiphertext,
+  ) {
+    if (!(yield* isTokenEncryptionAvailable)) {
+      return undefined;
+    }
+    return yield* Option.match(maybeSafeStorage, {
+      onNone: () =>
+        Effect.sync(() =>
+          ElectronSafeStorage.decryptInternalDeviceToken(ciphertext, environment.platform),
+        ),
+      onSome: (safeStorage) =>
+        safeStorage
+          .decryptString(ElectronSafeStorage.decodeInternalDeviceTokenPayload(ciphertext))
+          .pipe(
+            Effect.map((plaintext) => {
+              try {
+                return ElectronSafeStorage.validatePlaintextInternalDeviceToken(plaintext);
+              } catch {
+                return undefined;
+              }
+            }),
+            Effect.orElseSucceed(() => undefined),
+          ),
+    });
+  });
+
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
-  const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
+  type ActiveUpdateActionEntry = {
+    readonly action: UpdateAction;
+    readonly token: symbol;
+  };
+  const activeUpdateActionRef = yield* Ref.make<Option.Option<ActiveUpdateActionEntry>>(
+    Option.none(),
+  );
   const installRunningBackendsRef = yield* Ref.make<
     ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>
   >([]);
   const finishedUpdateActions = yield* PubSub.unbounded<UpdateAction>();
   const updaterConfiguredRef = yield* Ref.make(false);
   const appliedChannelRef = yield* Ref.make<DesktopUpdateChannel | null>(null);
+  const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
+  // Serialize writes, epoch bumps, and publishes against subscription so snapshots cannot overlap.
+  const stateMutex = yield* Semaphore.make(1);
+  // Serialize channel transitions (performSetChannel enter/commit/rollback, clearInternalDeviceRegistration,
+  // and registerInternalDevice local updates) so rollback and deregistration cannot interleave.
+  const channelTransitionSemaphore = yield* Semaphore.make(1);
+  let channelEpoch = 0;
+  const bumpChannelEpoch = stateMutex.withPermits(1)(
+    Effect.sync(() => {
+      channelEpoch += 1;
+      return channelEpoch;
+    }),
+  );
+  const inFlightOperationEpochs = new Map<symbol, number>();
+  const hasStaleInFlightOperation = () => {
+    for (const epoch of inFlightOperationEpochs.values()) {
+      if (epoch !== channelEpoch) return true;
+    }
+    return false;
+  };
+  const inFlightUpdaterEvents = new Map<Promise<void>, number>();
+  interface InFlightNativeOperation {
+    readonly epoch: number;
+    readonly settled: Deferred.Deferred<void>;
+  }
+  let inFlightNativeCheck: InFlightNativeOperation | null = null;
+  let inFlightNativeDownload: InFlightNativeOperation | null = null;
+  const resolveNativeEventEpoch = (kind: "check" | "download" | "error"): number => {
+    if (kind === "check") {
+      return inFlightNativeCheck?.epoch ?? channelEpoch;
+    }
+    if (kind === "download") {
+      return inFlightNativeDownload?.epoch ?? channelEpoch;
+    }
+    if (inFlightNativeCheck !== null && inFlightNativeCheck.epoch !== channelEpoch) {
+      return inFlightNativeCheck.epoch;
+    }
+    if (inFlightNativeDownload !== null && inFlightNativeDownload.epoch !== channelEpoch) {
+      return inFlightNativeDownload.epoch;
+    }
+    return channelEpoch;
+  };
+  const drainInFlightUpdaterEventsForEpoch = Effect.fn(
+    "desktop.updates.drainInFlightUpdaterEvents",
+  )(function* (epoch: number) {
+    while (true) {
+      const pending: Array<Promise<void>> = [];
+      for (const [promise, eventEpoch] of inFlightUpdaterEvents) {
+        if (eventEpoch === epoch) {
+          pending.push(promise);
+        }
+      }
+      if (pending.length === 0) return;
+      yield* Effect.promise(() => Promise.all(pending));
+    }
+  });
+  const waitInFlightNativeOperations = Effect.fn("desktop.updates.waitInFlightNativeOperations")(
+    function* (operationEpoch: number) {
+      let waitedForPrior = false;
+      while (true) {
+        const prior =
+          inFlightNativeDownload !== null && inFlightNativeDownload.epoch !== operationEpoch
+            ? inFlightNativeDownload
+            : inFlightNativeCheck !== null && inFlightNativeCheck.epoch !== operationEpoch
+              ? inFlightNativeCheck
+              : null;
+        if (prior === null) {
+          break;
+        }
+        waitedForPrior = true;
+        yield* Deferred.await(prior.settled);
+        // Yield a microtask turn so any listeners queued when the prior native promise settled
+        // run before this epoch starts its next native call.
+        yield* Effect.promise(() => Promise.resolve());
+        if (channelEpoch !== operationEpoch) {
+          return { waitedForPrior, stillCurrent: false } as const;
+        }
+      }
+      return { waitedForPrior, stillCurrent: channelEpoch === operationEpoch } as const;
+    },
+  );
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
@@ -442,10 +1110,6 @@ export const make = Effect.gen(function* () {
     createInitialDesktopUpdateState(environment.appVersion, environment.runtimeInfo, buildChannel),
   );
 
-  const stateChanges = yield* PubSub.sliding<DesktopUpdateState>(16);
-  // Serialize writes and publishes against subscription so snapshots cannot overlap the first change.
-  const stateMutex = yield* Semaphore.make(1);
-
   const emitState = Ref.get(updateStateRef).pipe(
     Effect.flatMap((state) => electronWindow.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state)),
   );
@@ -457,6 +1121,19 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.andThen(emitState));
 
+  const setStateIfEpoch = (epoch: number, state: DesktopUpdateState): Effect.Effect<boolean> =>
+    stateMutex
+      .withPermits(1)(
+        Effect.suspend(() => {
+          if (channelEpoch !== epoch) return Effect.succeed(false);
+          return Ref.set(updateStateRef, state).pipe(
+            Effect.andThen(PubSub.publish(stateChanges, state)),
+            Effect.as(true),
+          );
+        }),
+      )
+      .pipe(Effect.tap((applied) => (applied ? emitState : Effect.void)));
+
   const updateState = (
     f: (state: DesktopUpdateState) => DesktopUpdateState,
   ): Effect.Effect<DesktopUpdateState> =>
@@ -466,6 +1143,27 @@ export const make = Effect.gen(function* () {
         return setState(nextState).pipe(Effect.as(nextState));
       }),
     );
+
+  const updateStateIfEpoch = (
+    epoch: number,
+    f: (state: DesktopUpdateState) => DesktopUpdateState,
+  ): Effect.Effect<boolean> =>
+    stateMutex
+      .withPermits(1)(
+        Effect.suspend(() => {
+          if (channelEpoch !== epoch) return Effect.succeed(false);
+          return Ref.get(updateStateRef).pipe(
+            Effect.flatMap((state) => {
+              const nextState = f(state);
+              return Ref.set(updateStateRef, nextState).pipe(
+                Effect.andThen(PubSub.publish(stateChanges, nextState)),
+                Effect.as(true),
+              );
+            }),
+          );
+        }),
+      )
+      .pipe(Effect.tap((applied) => (applied ? emitState : Effect.void)));
 
   const readAppUpdateYml = fileSystem.readFileString(environment.appUpdateYmlPath, "utf-8").pipe(
     Effect.option,
@@ -521,8 +1219,12 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const failTerminally = (message: string, errorContext: "check" | "download") =>
-    updateState((state) => ({
+  const failTerminally = (
+    message: string,
+    errorContext: "check" | "download",
+    expectedEpoch?: number,
+  ) => {
+    const reduce = (state: DesktopUpdateState): DesktopUpdateState => ({
       ...createBaseUpdateState(state.channel, Option.none(), environment),
       status: "error",
       checkedAt: state.checkedAt,
@@ -532,30 +1234,65 @@ export const make = Effect.gen(function* () {
       ...(state.notAppliedVersion === undefined
         ? {}
         : { notAppliedVersion: state.notAppliedVersion }),
-    }));
+    });
+    return expectedEpoch === undefined
+      ? updateState(reduce).pipe(Effect.asVoid)
+      : updateStateIfEpoch(expectedEpoch, reduce).pipe(Effect.asVoid);
+  };
 
-  const activeUpdateAction = Ref.get(activeUpdateActionRef);
-
-  const tryStartUpdateAction = (action: UpdateAction): Effect.Effect<boolean> =>
-    Ref.modify(activeUpdateActionRef, (activeAction) =>
-      Option.isSome(activeAction) ? [false, activeAction] : [true, Option.some(action)],
-    );
-
-  const tryStartChannelChange = Ref.modify(activeUpdateActionRef, (activeAction) =>
-    Option.isSome(activeAction)
-      ? [activeAction, activeAction]
-      : [Option.none<UpdateAction>(), Option.some<UpdateAction>("channel")],
+  const activeUpdateAction = Ref.get(activeUpdateActionRef).pipe(
+    Effect.map(Option.map((entry) => entry.action)),
   );
 
-  const finishUpdateAction = (action: UpdateAction): Effect.Effect<void> =>
+  const tryStartUpdateAction = (action: UpdateAction, token: symbol): Effect.Effect<boolean> =>
+    Ref.modify(activeUpdateActionRef, (activeAction) =>
+      Option.isSome(activeAction)
+        ? [false, activeAction]
+        : [true, Option.some<ActiveUpdateActionEntry>({ action, token })],
+    );
+
+  const tryStartChannelChange = (token: symbol) =>
+    Ref.modify(activeUpdateActionRef, (activeAction) =>
+      Option.isSome(activeAction)
+        ? [Option.some(activeAction.value.action), activeAction]
+        : [
+            Option.none<UpdateAction>(),
+            Option.some<ActiveUpdateActionEntry>({ action: "channel", token }),
+          ],
+    );
+
+  const finishUpdateAction = (action: UpdateAction, token?: symbol): Effect.Effect<void> =>
     Ref.modify(activeUpdateActionRef, (activeAction) => {
-      const finished = Option.isSome(activeAction) && activeAction.value === action;
+      const finished =
+        Option.isSome(activeAction) &&
+        activeAction.value.action === action &&
+        (token === undefined || activeAction.value.token === token);
       return [finished, finished ? Option.none() : activeAction] as const;
     }).pipe(
       Effect.flatMap((finished) =>
         finished ? PubSub.publish(finishedUpdateActions, action).pipe(Effect.asVoid) : Effect.void,
       ),
     );
+
+  const releaseStaleInFlightAction: Effect.Effect<void> = Ref.modify(
+    activeUpdateActionRef,
+    (activeAction) => {
+      if (
+        Option.isSome(activeAction) &&
+        (activeAction.value.action === "check" || activeAction.value.action === "download")
+      ) {
+        return [Option.some(activeAction.value.action), Option.none()] as const;
+      }
+      return [Option.none<UpdateAction>(), activeAction] as const;
+    },
+  ).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (released) => PubSub.publish(finishedUpdateActions, released).pipe(Effect.asVoid),
+      }),
+    ),
+  );
 
   // Re-runs admit after each finished action, so a caller waiting on a check decides on its result.
   const admitAfterCheck = Effect.fn("desktop.updates.admitAfterCheck")(function* (
@@ -577,11 +1314,18 @@ export const make = Effect.gen(function* () {
   const applyAutoUpdaterChannel = Effect.fn("desktop.updates.applyAutoUpdaterChannel")(function* (
     channel: DesktopUpdateChannel,
     restoreConfiguredFeed = false,
+    options?: {
+      readonly bumpEpoch?: boolean | undefined;
+      readonly expectedEpoch?: number | undefined;
+    },
   ) {
     yield* Effect.annotateCurrentSpan({ channel });
     const allowsPrerelease = normalizeDesktopUpdateChannel(channel) !== "stable";
     if (isJsonChannel(channel)) {
       const settings = yield* desktopSettings.get;
+      if (options?.expectedEpoch !== undefined && channelEpoch !== options.expectedEpoch) {
+        return channelEpoch;
+      }
       if (channel === "internal" && settings.internalDeviceToken === undefined) {
         return yield* new DesktopUpdateChannelSwitchError({
           channel,
@@ -589,8 +1333,16 @@ export const make = Effect.gen(function* () {
         });
       }
       const appUpdateYml = Option.getOrUndefined(yield* Ref.get(appUpdateYmlConfigRef));
+      const allowLoopbackHttp = allowLoopbackInternalRelay();
+      const parsedPackagedRepo = ElectronUpdater.parseGitHubRepository(packagedBuildRepository);
       const url = ElectronUpdater.resolveChannelFeedUrl(appUpdateYml, channel, {
-        fallbackBetaRepository: COBYTE_GITHUB_REPOSITORY,
+        fallbackBetaRepository:
+          parsedPackagedRepo !== undefined
+            ? `${parsedPackagedRepo.owner}/${parsedPackagedRepo.repo}`
+            : COBYTE_GITHUB_REPOSITORY,
+        registeredRelayOrigin:
+          channel === "internal" ? settings.internalDeviceRegistration?.relayOrigin : undefined,
+        allowLoopbackHttp,
       });
       if (!url) {
         return yield* new DesktopUpdateChannelSwitchError({
@@ -609,6 +1361,10 @@ export const make = Effect.gen(function* () {
           channel,
           message: m(msg("Register this device again to access Internal updates.")),
         });
+      }
+      yield* refreshManagedDatabaseTargets;
+      if (options?.expectedEpoch !== undefined && channelEpoch !== options.expectedEpoch) {
+        return channelEpoch;
       }
       yield* electronUpdater.setFeedURL({
         provider: "cobyte-json",
@@ -636,6 +1392,23 @@ export const make = Effect.gen(function* () {
           ) {
             throw badManifest();
           }
+          const isSemverDowngrade =
+            compareSemverVersions(manifest.version, environment.appVersion) < 0;
+          if (typeof manifest.databaseMigration === "number" || isSemverDowngrade) {
+            const localDatabase = inspectManagedDatabaseTargetsSync(latestManagedDatabaseTargets);
+            const incompatibilityMessage = evaluateDatabaseMigrationCompatibility({
+              channel,
+              targetVersion: manifest.version,
+              targetDatabaseMigration: manifest.databaseMigration,
+              localDatabase,
+            });
+            if (incompatibilityMessage !== null) {
+              throw new ElectronUpdater.ElectronUpdateFeedError({
+                reason: "manifest",
+                message: incompatibilityMessage,
+              });
+            }
+          }
           const extension =
             environment.platform === "win32"
               ? ".exe"
@@ -652,6 +1425,7 @@ export const make = Effect.gen(function* () {
             const artifactUrl = ElectronUpdater.parseSafeUpdateFeedUrl(artifact.url, {
               base: url,
               allowSearch: channel !== "internal",
+              allowLoopbackHttp: channel === "internal" && allowLoopbackHttp,
             });
             if (!artifactUrl || !artifactUrl.pathname.toLowerCase().endsWith(extension)) return [];
             if (
@@ -671,22 +1445,53 @@ export const make = Effect.gen(function* () {
           });
           const [file] = files;
           if (file === undefined || files.length !== 1) throw badManifest();
+          const trimmedReleaseNotes = manifest.releaseNotes?.trim();
           return {
             version: manifest.version,
             files: [file],
             path: file.url,
             sha512: file.sha512,
             releaseDate: manifest.buildTimestamp,
+            ...(trimmedReleaseNotes ? { releaseNotes: trimmedReleaseNotes } : {}),
+            ...(typeof manifest.databaseMigration === "number"
+              ? { databaseMigration: manifest.databaseMigration }
+              : {}),
           };
         },
       });
-    } else if (restoreConfiguredFeed) {
-      yield* electronUpdater.setFeedURL(
-        mockUpdates
-          ? { provider: "generic", url: `http://localhost:${config.mockUpdateServerPort}` }
-          : { provider: "configured", path: environment.appUpdateYmlPath },
-      );
+    } else if (mockUpdates) {
+      if (restoreConfiguredFeed) {
+        yield* electronUpdater.setFeedURL({
+          provider: "generic",
+          url: `http://localhost:${config.mockUpdateServerPort}`,
+        });
+      }
+    } else {
+      const appUpdateYml = Option.getOrUndefined(yield* Ref.get(appUpdateYmlConfigRef));
+      if (appUpdateYml?.provider === "github") {
+        if (restoreConfiguredFeed) {
+          yield* electronUpdater.setFeedURL({
+            provider: "configured",
+            path: environment.appUpdateYmlPath,
+          });
+        }
+      } else {
+        const stableFeed = ElectronUpdater.resolveStableGitHubFeed(appUpdateYml, {
+          fallbackRepository: packagedBuildRepository,
+        });
+        if (stableFeed === undefined) {
+          return yield* new DesktopUpdateChannelSwitchError({
+            channel,
+            message: m(msg("The Stable update feed has no configured GitHub repository.")),
+          });
+        }
+        yield* electronUpdater.setFeedURL(stableFeed);
+      }
     }
+    if (options?.expectedEpoch !== undefined && channelEpoch !== options.expectedEpoch) {
+      return channelEpoch;
+    }
+    const appliedEpoch = options?.bumpEpoch === false ? channelEpoch : yield* bumpChannelEpoch;
     yield* electronUpdater.setChannel(desktopUpdaterChannel(channel));
     yield* electronUpdater.setAllowPrerelease(allowsPrerelease);
     // An older build can lack migrations this one ran. Only a guarded track switch's own check
@@ -694,22 +1499,73 @@ export const make = Effect.gen(function* () {
     yield* electronUpdater.setAllowDowngrade(false);
     yield* electronUpdater.setFullChangelog(allowsPrerelease);
     yield* Ref.set(appliedChannelRef, channel);
-    yield* logUpdaterInfo("using update channel", {
-      channel,
-      allowPrerelease: allowsPrerelease,
-      fullChangelog: allowsPrerelease,
-    });
+    if (options?.bumpEpoch !== false) {
+      yield* logUpdaterInfo("using update channel", {
+        channel,
+        allowPrerelease: allowsPrerelease,
+        fullChangelog: allowsPrerelease,
+      });
+    }
+    return appliedEpoch;
   });
 
   // The flag is shared updater state, so callers flip it only while holding a reservation.
   const runUpdaterCheck = Effect.fn("desktop.updates.runUpdaterCheck")(function* (
     allowDowngrade: boolean,
+    operationEpoch: number,
   ) {
+    // Wait for BOTH prior-epoch native checks AND downloads (plus their queued events) to settle
+    // before applying the active channel's feed and starting a fresh native check.
+    const { waitedForPrior, stillCurrent } = yield* waitInFlightNativeOperations(operationEpoch);
+    if (!stillCurrent) return false;
+    const currentChannel = normalizeDesktopUpdateChannel((yield* Ref.get(updateStateRef)).channel);
+    if (waitedForPrior) {
+      const feedReapplied = yield* applyAutoUpdaterChannel(
+        currentChannel,
+        !isJsonChannel(currentChannel),
+        { bumpEpoch: false, expectedEpoch: operationEpoch },
+      ).pipe(
+        Effect.as(true),
+        Effect.catchTags({
+          DesktopUpdateChannelSwitchError: () => Effect.succeed(false),
+        }),
+      );
+      if (!feedReapplied || channelEpoch !== operationEpoch) return false;
+    }
     const restoreDowngrade = yield* electronUpdater.allowDowngrade;
     const floor = yield* Ref.get(releaseFloorRef);
-    yield* electronUpdater.setAllowDowngrade(allowDowngrade && Option.isSome(floor));
+    if (isJsonChannel(currentChannel)) {
+      yield* refreshManagedDatabaseTargets;
+    }
+    if (channelEpoch !== operationEpoch) return false;
+    const floorAllowsDowngrade =
+      Option.isSome(floor) && compareSemverVersions(floor.value, environment.appVersion) < 0;
+    yield* electronUpdater.setAllowDowngrade(
+      Option.isSome(floor) &&
+        (allowDowngrade || (currentChannel !== buildChannel && floorAllowsDowngrade)),
+    );
+    const settled = yield* Deferred.make<void>();
+    const entry: InFlightNativeOperation = { epoch: operationEpoch, settled };
+    inFlightNativeCheck = entry;
     return yield* electronUpdater.checkForUpdates.pipe(
-      Effect.ensuring(electronUpdater.setAllowDowngrade(restoreDowngrade).pipe(Effect.ignore)),
+      Effect.tap(() =>
+        channelEpoch === operationEpoch
+          ? drainInFlightUpdaterEventsForEpoch(operationEpoch)
+          : Effect.void,
+      ),
+      Effect.map(() => channelEpoch === operationEpoch),
+      Effect.ensuring(
+        Effect.gen(function* () {
+          yield* drainInFlightUpdaterEventsForEpoch(operationEpoch);
+          if (channelEpoch === operationEpoch) {
+            yield* electronUpdater.setAllowDowngrade(restoreDowngrade).pipe(Effect.ignore);
+          }
+          if (inFlightNativeCheck === entry) {
+            inFlightNativeCheck = null;
+          }
+          yield* Deferred.succeed(settled, undefined).pipe(Effect.ignore);
+        }),
+      ),
     );
   });
 
@@ -725,7 +1581,6 @@ export const make = Effect.gen(function* () {
 
     const state = yield* Ref.get(updateStateRef);
     if (state.status === "disabled") return false;
-    if ((yield* Ref.get(appliedChannelRef)) !== state.channel) return false;
     if (state.unrecoverable && (reason === "startup" || reason === "poll")) return false;
     if (state.status === "downloading") {
       yield* logUpdaterInfo("skipping update check while update is active", {
@@ -735,36 +1590,82 @@ export const make = Effect.gen(function* () {
       return false;
     }
 
-    if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check"))) return false;
+    const actionToken = Symbol("check");
+    if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check", actionToken))) {
+      return false;
+    }
+
+    let operationEpoch = channelEpoch;
+    const operationToken = Symbol("check-op");
+    inFlightOperationEpochs.set(operationToken, operationEpoch);
 
     const check = Effect.gen(function* () {
+      if ((yield* Ref.get(appliedChannelRef)) !== state.channel) {
+        const appliedEpoch = yield* applyAutoUpdaterChannel(
+          state.channel,
+          !isJsonChannel(state.channel),
+        ).pipe(
+          Effect.asSome,
+          Effect.catchTags({
+            DesktopUpdateChannelSwitchError: (error) =>
+              Effect.suspend(() =>
+                channelEpoch === operationEpoch
+                  ? failTerminally(error.message, "check", operationEpoch).pipe(
+                      Effect.as(Option.none<number>()),
+                    )
+                  : Effect.succeed(Option.none<number>()),
+              ),
+          }),
+        );
+        if (Option.isNone(appliedEpoch)) return channelEpoch === operationEpoch;
+        if (channelEpoch !== appliedEpoch.value) return false;
+        operationEpoch = appliedEpoch.value;
+        inFlightOperationEpochs.set(operationToken, operationEpoch);
+      }
+
+      if (channelEpoch !== operationEpoch) return false;
+
       // An offer stays on screen while re-checking, so finding it again changes nothing.
       if (!isOffered(state)) {
         const { unrecoverable: _unrecoverable, ...prior } = state;
-        yield* setState(reduceDesktopUpdateStateOnCheckStart(prior, yield* currentIsoTimestamp));
+        const started = yield* setStateIfEpoch(
+          operationEpoch,
+          reduceDesktopUpdateStateOnCheckStart(prior, yield* currentIsoTimestamp),
+        );
+        if (!started) return false;
       }
+      if (channelEpoch !== operationEpoch) return false;
       yield* logUpdaterInfo("checking for updates", { reason });
 
-      return yield* runUpdaterCheck(allowDowngrade).pipe(
-        Effect.as(true),
+      return yield* runUpdaterCheck(allowDowngrade, operationEpoch).pipe(
         Effect.catchTags({
           ElectronUpdaterCheckForUpdatesError: Effect.fn(
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
+            if (channelEpoch !== operationEpoch) {
+              yield* logUpdaterInfo("discarding stale update check failure after channel change", {
+                errorTag: error._tag,
+                channel: error.channel,
+              });
+              return false;
+            }
             const failedAt = yield* currentIsoTimestamp;
+            if (channelEpoch !== operationEpoch) return false;
             const feedFailure = updateFeedFailure(error.cause);
             if (feedFailure?.reason === "manifest" || feedFailure?.reason === "registration") {
-              yield* failTerminally(feedFailure.message, "check");
+              yield* failTerminally(feedFailure.message, "check", operationEpoch);
             } else if (isJsonChannel(state.channel)) {
-              yield* updateState((current) =>
-                reduceDesktopUpdateStateOnCheckFailure(
-                  { ...current, availableVersion: null, downloadedVersion: null },
-                  feedFailure?.message ?? error.message,
-                  failedAt,
-                ),
+              yield* updateStateIfEpoch(
+                operationEpoch,
+                ({ unrecoverable: _unrecoverable, ...current }) =>
+                  reduceDesktopUpdateStateOnCheckFailure(
+                    current,
+                    feedFailure?.message ?? error.message,
+                    failedAt,
+                  ),
               );
             } else {
-              yield* updateState((current) =>
+              yield* updateStateIfEpoch(operationEpoch, (current) =>
                 reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
               );
             }
@@ -777,13 +1678,19 @@ export const make = Effect.gen(function* () {
           }),
         }),
       );
-    });
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlightOperationEpochs.delete(operationToken);
+        }),
+      ),
+    );
 
     return yield* actionReservation === "held"
       ? check
       : check.pipe(
-          Effect.onInterrupt(() => setState(state)),
-          Effect.ensuring(finishUpdateAction("check")),
+          Effect.onInterrupt(() => setStateIfEpoch(operationEpoch, state).pipe(Effect.asVoid)),
+          Effect.ensuring(finishUpdateAction("check", actionToken)),
         );
   });
 
@@ -791,6 +1698,7 @@ export const make = Effect.gen(function* () {
   const downloadAvailableUpdate = Effect.fn("desktop.updates.downloadAvailableUpdate")(function* (
     refresh: boolean,
   ) {
+    const actionToken = Symbol("download");
     const admission = yield* Effect.scoped(
       admitAfterCheck(
         Effect.gen(function* () {
@@ -798,13 +1706,13 @@ export const make = Effect.gen(function* () {
           if (!(yield* Ref.get(updaterConfiguredRef)) || state.status !== "available") {
             return "refused" as const;
           }
-          const activeAction = yield* Ref.get(activeUpdateActionRef);
+          const activeAction = yield* activeUpdateAction;
           if (Option.isSome(activeAction)) {
             return activeAction.value === "check"
               ? ("wait-for-check" as const)
               : ("refused" as const);
           }
-          return (yield* tryStartUpdateAction("download"))
+          return (yield* tryStartUpdateAction("download", actionToken))
             ? ("admitted" as const)
             : ("refused" as const);
         }),
@@ -814,22 +1722,51 @@ export const make = Effect.gen(function* () {
       return { accepted: false, completed: false };
     }
 
+    const operationEpoch = channelEpoch;
+    const operationToken = Symbol("download-op");
+    inFlightOperationEpochs.set(operationToken, operationEpoch);
     const offered = yield* Ref.get(updateStateRef);
     let state = offered;
     return yield* Effect.gen(function* () {
       if (refresh) {
         // electron-updater downloads what its last check found, which can be hours old.
         yield* logUpdaterInfo("checking for updates", { reason: "download" });
-        const refreshFailed = yield* runUpdaterCheck(
-          normalizeDesktopUpdateChannel(offered.channel) !== buildChannel,
-        ).pipe(
-          Effect.as(false),
+        const offeredIsDowngrade =
+          offered.availableVersion !== null &&
+          compareSemverVersions(offered.availableVersion, environment.appVersion) < 0;
+        const refreshFailed = yield* runUpdaterCheck(offeredIsDowngrade, operationEpoch).pipe(
+          Effect.map((sameEpoch) => !sameEpoch),
           // A failed check keeps electron-updater's earlier result, so the known offer still downloads.
           Effect.catchTags({
             ElectronUpdaterCheckForUpdatesError: Effect.fn(function* (error) {
+              if (channelEpoch !== operationEpoch) {
+                yield* logUpdaterInfo(
+                  "discarding stale pre-download refresh failure after channel change",
+                  {
+                    errorTag: error._tag,
+                    channel: error.channel,
+                  },
+                );
+                return true;
+              }
               const feedFailure = updateFeedFailure(error.cause);
               if (isJsonChannel(offered.channel)) {
-                yield* failTerminally(feedFailure?.message ?? error.message, "check");
+                if (feedFailure?.reason === "manifest" || feedFailure?.reason === "registration") {
+                  yield* failTerminally(feedFailure.message, "check", operationEpoch);
+                } else {
+                  yield* updateStateIfEpoch(
+                    operationEpoch,
+                    ({ unrecoverable: _unrecoverable, ...current }) =>
+                      reduceDesktopUpdateStateOnDownloadFailure(
+                        current,
+                        feedFailure?.message ?? error.message,
+                      ),
+                  );
+                  yield* logUpdaterWarning(error.message, {
+                    errorTag: error._tag,
+                    cause: describeUpdateErrorCause(error.cause),
+                  });
+                }
                 return true;
               }
               yield* logUpdaterWarning(error.message, {
@@ -840,30 +1777,156 @@ export const make = Effect.gen(function* () {
             }),
           }),
         );
-        if (refreshFailed) return { accepted: true, completed: false };
+        if (refreshFailed || channelEpoch !== operationEpoch) {
+          return { accepted: true, completed: false };
+        }
       }
       state = yield* Ref.get(updateStateRef);
-      if (state.status !== "available") {
+      if (
+        channelEpoch !== operationEpoch ||
+        state.status !== "available" ||
+        state.availableVersion === null
+      ) {
         return { accepted: true, completed: false };
       }
-      yield* setState(reduceDesktopUpdateStateOnDownloadStart(state));
+      const recordedMigration = (yield* Ref.get(versionDatabaseMigrationsRef)).get(
+        state.availableVersion,
+      );
+      const downloadIncompatibility = yield* checkDatabaseCompatibilityForVersion({
+        channel: state.channel,
+        targetVersion: state.availableVersion,
+        targetDatabaseMigration: recordedMigration,
+      });
+      if (channelEpoch !== operationEpoch) {
+        return { accepted: true, completed: false };
+      }
+      if (downloadIncompatibility !== null) {
+        const checkedAt = yield* currentIsoTimestamp;
+        if (channelEpoch !== operationEpoch) {
+          return { accepted: true, completed: false };
+        }
+        yield* logUpdaterWarning(
+          "blocking desktop update download due to local database schema compatibility",
+          {
+            version: state.availableVersion,
+            channel: state.channel,
+            reason: downloadIncompatibility,
+          },
+        );
+        yield* setStateIfEpoch(
+          operationEpoch,
+          reduceDesktopUpdateStateOnCheckFailure(
+            { ...state, availableVersion: null },
+            downloadIncompatibility,
+            checkedAt,
+          ),
+        );
+        return { accepted: true, completed: false };
+      }
+      const { stillCurrent } = yield* waitInFlightNativeOperations(operationEpoch);
+      if (!stillCurrent) {
+        return { accepted: true, completed: false };
+      }
+      // Do not redundantly re-call setFeedURL when the active channel's feed was already applied
+      // before checkForUpdates() produced this offer, preserving checkedJsonArtifact SHA-256.
+      if ((yield* Ref.get(appliedChannelRef)) !== state.channel) {
+        const feedReapplied = yield* applyAutoUpdaterChannel(
+          state.channel,
+          !isJsonChannel(state.channel),
+          { bumpEpoch: false, expectedEpoch: operationEpoch },
+        ).pipe(
+          Effect.as(true),
+          Effect.catchTags({
+            DesktopUpdateChannelSwitchError: () => Effect.succeed(false),
+          }),
+        );
+        if (!feedReapplied || channelEpoch !== operationEpoch) {
+          return { accepted: true, completed: false };
+        }
+      }
+      const started = yield* setStateIfEpoch(
+        operationEpoch,
+        reduceDesktopUpdateStateOnDownloadStart(state),
+      );
+      if (!started) {
+        return { accepted: true, completed: false };
+      }
       yield* electronUpdater.setDisableDifferentialDownload(
         isJsonChannel(state.channel) || isArm64HostRunningIntelBuild(environment.runtimeInfo),
       );
       yield* logUpdaterInfo("downloading update");
-      yield* electronUpdater.downloadUpdate;
-      return { accepted: true, completed: true };
+      const downloadSettled = yield* Deferred.make<void>();
+      const downloadEntry: InFlightNativeOperation = {
+        epoch: operationEpoch,
+        settled: downloadSettled,
+      };
+      inFlightNativeDownload = downloadEntry;
+      yield* electronUpdater.downloadUpdate.pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            yield* drainInFlightUpdaterEventsForEpoch(operationEpoch);
+            if (inFlightNativeDownload === downloadEntry) {
+              inFlightNativeDownload = null;
+            }
+            yield* Deferred.succeed(downloadSettled, undefined).pipe(Effect.ignore);
+          }),
+        ),
+      );
+      if (channelEpoch !== operationEpoch) {
+        return { accepted: true, completed: false };
+      }
+      yield* drainInFlightUpdaterEventsForEpoch(operationEpoch);
+      if (channelEpoch !== operationEpoch) {
+        return { accepted: true, completed: false };
+      }
+      const finalState = yield* Ref.get(updateStateRef);
+      return { accepted: true, completed: finalState.status === "downloaded" };
     }).pipe(
       Effect.catchTags({
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.handleDownloadFailure")(
           function* (error) {
-            const feedFailure = updateFeedFailure(error.cause);
-            if (isJsonChannel(state.channel)) {
-              yield* failTerminally(feedFailure?.message ?? error.message, "download");
+            if (channelEpoch !== operationEpoch) {
+              yield* logUpdaterInfo(
+                "discarding stale update download failure after channel change",
+                {
+                  errorTag: error._tag,
+                  channel: error.channel,
+                },
+              );
               return { accepted: true, completed: false };
             }
+            const feedFailure = updateFeedFailure(error.cause);
             const cause = describeUpdateErrorCause(error.cause);
-            yield* updateState((current) =>
+            if (isJsonChannel(state.channel)) {
+              if (
+                feedFailure?.reason === "manifest" ||
+                feedFailure?.reason === "registration" ||
+                isChecksumMismatchCause(error.cause)
+              ) {
+                yield* failTerminally(
+                  feedFailure?.message ??
+                    "The desktop update package failed checksum verification.",
+                  "download",
+                  operationEpoch,
+                );
+              } else {
+                yield* updateStateIfEpoch(
+                  operationEpoch,
+                  ({ unrecoverable: _unrecoverable, ...current }) =>
+                    reduceDesktopUpdateStateOnDownloadFailure(
+                      current,
+                      feedFailure?.message ?? error.message,
+                    ),
+                );
+              }
+              yield* logUpdaterError(error.message, {
+                errorTag: error._tag,
+                cause,
+                channel: error.channel,
+              });
+              return { accepted: true, completed: false };
+            }
+            yield* updateStateIfEpoch(operationEpoch, (current) =>
               reduceDesktopUpdateStateOnDownloadFailure(current, `${error.message} ${cause}`),
             );
             yield* logUpdaterError(error.message, {
@@ -876,17 +1939,20 @@ export const make = Effect.gen(function* () {
         ),
       }),
       Effect.onInterrupt(() =>
-        updateState((current) => (current.status === "downloading" ? state : current)).pipe(
-          Effect.asVoid,
-        ),
+        updateStateIfEpoch(operationEpoch, (current) =>
+          current.status === "downloading" ? state : current,
+        ).pipe(Effect.asVoid),
       ),
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) {
           return Effect.failCause(cause);
         }
+        if (channelEpoch !== operationEpoch) {
+          return Effect.succeed({ accepted: true, completed: false });
+        }
         const error = new DesktopUpdateUnexpectedActionError({ action: "download", cause });
         return Effect.gen(function* () {
-          yield* updateState((current) =>
+          yield* updateStateIfEpoch(operationEpoch, (current) =>
             reduceDesktopUpdateStateOnDownloadFailure(current, error.message),
           );
           yield* logUpdaterError(error.message, {
@@ -897,7 +1963,11 @@ export const make = Effect.gen(function* () {
           return { accepted: true, completed: false };
         });
       }),
-      Effect.ensuring(finishUpdateAction("download")),
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlightOperationEpochs.delete(operationToken);
+        }).pipe(Effect.andThen(finishUpdateAction("download", actionToken))),
+      ),
     );
   });
 
@@ -1002,9 +2072,16 @@ export const make = Effect.gen(function* () {
   const recoverFailedInstall = Effect.fn("desktop.updates.recoverFailedInstall")(function* (
     message: string,
   ) {
+    const recoveryToken = Symbol("install-recovery");
     const ownsRecovery = yield* Ref.modify(activeUpdateActionRef, (activeAction) =>
-      Option.isSome(activeAction) && activeAction.value === "install"
-        ? ([true, Option.some<UpdateAction>("install-recovery")] as const)
+      Option.isSome(activeAction) && activeAction.value.action === "install"
+        ? ([
+            true,
+            Option.some<ActiveUpdateActionEntry>({
+              action: "install-recovery",
+              token: recoveryToken,
+            }),
+          ] as const)
         : ([false, activeAction] as const),
     );
     if (!ownsRecovery) return;
@@ -1030,17 +2107,18 @@ export const make = Effect.gen(function* () {
       Effect.catchCause(() =>
         logUpdaterError("Desktop update install recovery failed unexpectedly."),
       ),
-      Effect.ensuring(finishUpdateAction("install-recovery")),
+      Effect.ensuring(finishUpdateAction("install-recovery", recoveryToken)),
     );
   });
 
   const installDownloadedUpdate = (expectedVersion?: string) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const installToken = Symbol("install");
         const admission = yield* admitAfterCheck(
           Effect.gen(function* () {
             const state = yield* Ref.get(updateStateRef);
-            const activeAction = yield* Ref.get(activeUpdateActionRef);
+            const activeAction = yield* activeUpdateAction;
             const hasExpectedDownload =
               state.downloadedVersion !== null &&
               (expectedVersion === undefined || state.downloadedVersion === expectedVersion);
@@ -1061,7 +2139,7 @@ export const make = Effect.gen(function* () {
               (state.status === "error" &&
                 (state.errorContext === null || state.errorContext === "install"));
             if (!hasInstallableDownload) return "refused" as const;
-            return (yield* tryStartUpdateAction("install"))
+            return (yield* tryStartUpdateAction("install", installToken))
               ? ("admitted" as const)
               : ("refused" as const);
           }),
@@ -1192,7 +2270,7 @@ export const make = Effect.gen(function* () {
       (yield* checkForUpdates(
         "install",
         "acquire",
-        normalizeDesktopUpdateChannel(retained.channel) !== buildChannel,
+        compareSemverVersions(retainedVersion, environment.appVersion) < 0,
       )) &&
       (yield* Ref.get(updateStateRef)).status === "available"
     ) {
@@ -1216,6 +2294,41 @@ export const make = Effect.gen(function* () {
         if (expectedVersion !== undefined) {
           installVersion = (yield* Ref.get(updateStateRef)).downloadedVersion ?? expectedVersion;
         }
+      }
+    }
+    const readyState = yield* Ref.get(updateStateRef);
+    if (readyState.downloadedVersion !== null) {
+      const recordedMigration = (yield* Ref.get(versionDatabaseMigrationsRef)).get(
+        readyState.downloadedVersion,
+      );
+      const installIncompatibility = yield* checkDatabaseCompatibilityForVersion({
+        channel: readyState.channel,
+        targetVersion: readyState.downloadedVersion,
+        targetDatabaseMigration: recordedMigration,
+      });
+      if (installIncompatibility !== null) {
+        const checkedAt = yield* currentIsoTimestamp;
+        yield* logUpdaterWarning(
+          "blocking desktop update install due to local database schema compatibility",
+          {
+            version: readyState.downloadedVersion,
+            channel: readyState.channel,
+            reason: installIncompatibility,
+          },
+        );
+        yield* Ref.set(downloadedFileRef, Option.none());
+        const blockedState = reduceDesktopUpdateStateOnCheckFailure(
+          { ...readyState, availableVersion: null, downloadedVersion: null },
+          installIncompatibility,
+          checkedAt,
+        );
+        yield* setState(blockedState);
+        return {
+          accepted: false,
+          completed: false,
+          failed: true,
+          state: blockedState,
+        };
       }
     }
     const result = yield* installDownloadedUpdate(installVersion);
@@ -1263,39 +2376,96 @@ export const make = Effect.gen(function* () {
 
   const handleUpdateAvailable = Effect.fn("desktop.updates.handleUpdateAvailable")(function* (
     raw: unknown,
+    eventEpoch: number,
   ) {
     yield* decodeUpdateInfo(raw).pipe(
       Effect.flatMap(
         Effect.fn("desktop.updates.applyUpdateAvailable")(function* (info) {
+          if (channelEpoch !== eventEpoch) return;
+          if (hasStaleInFlightOperation() && Option.isNone(yield* activeUpdateAction)) return;
           const state = yield* Ref.get(updateStateRef);
+          const expectedChannel = state.channel;
           if (!(yield* offerable(info.version, state))) {
             yield* logUpdaterInfo("ignoring update outside the selected channel or its floor", {
               version: info.version,
               channel: state.channel,
             });
             const checkedAt = yield* currentIsoTimestamp;
-            yield* setState(yield* noOfferState(state, checkedAt));
-            yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
+            if (channelEpoch !== eventEpoch) return;
+            const latestState = yield* Ref.get(updateStateRef);
+            if (latestState.channel !== expectedChannel) return;
+            const applied = yield* setStateIfEpoch(
+              eventEpoch,
+              yield* noOfferState(latestState, checkedAt),
+            );
+            if (applied) {
+              yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
+            }
             return;
           }
-          if (isOffered(state) && state.availableVersion === info.version) return;
+          const compatibilityError = yield* checkDatabaseCompatibilityForVersion({
+            channel: state.channel,
+            targetVersion: info.version,
+            targetDatabaseMigration: info.databaseMigration,
+          });
+          if (channelEpoch !== eventEpoch) {
+            yield* logUpdaterInfo("discarding stale update-available event after channel change", {
+              version: info.version,
+              channel: expectedChannel,
+            });
+            return;
+          }
+          const latestState = yield* Ref.get(updateStateRef);
+          if (latestState.channel !== expectedChannel) {
+            return;
+          }
+          if (compatibilityError !== null) {
+            const checkedAt = yield* currentIsoTimestamp;
+            yield* logUpdaterWarning(
+              "blocking desktop update due to local database schema compatibility",
+              {
+                version: info.version,
+                channel: latestState.channel,
+                reason: compatibilityError,
+              },
+            );
+            const applied = yield* setStateIfEpoch(
+              eventEpoch,
+              reduceDesktopUpdateStateOnCheckFailure(
+                { ...latestState, availableVersion: null },
+                compatibilityError,
+                checkedAt,
+              ),
+            );
+            if (applied) {
+              yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
+            }
+            return;
+          }
+          yield* recordVersionDatabaseMigration(
+            info.version,
+            parseOptionalDatabaseMigration(info.databaseMigration),
+          );
+          if (isOffered(latestState) && latestState.availableVersion === info.version) return;
 
           const checkedAt = yield* currentIsoTimestamp;
           const { releaseNotes, omittedReleaseCount } = normalizeDesktopUpdateReleaseNotes(
             releaseNotesOfOfferedVersion(info),
             info.version,
-            desktopUpdaterChannel(state.channel),
+            desktopUpdaterChannel(latestState.channel),
             info.releaseDate,
           );
-          yield* setState(
+          const applied = yield* setStateIfEpoch(
+            eventEpoch,
             reduceDesktopUpdateStateOnUpdateAvailable(
-              state,
+              latestState,
               info.version,
               checkedAt,
               releaseNotes,
               omittedReleaseCount,
             ),
           );
+          if (!applied) return;
           yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
           yield* logUpdaterInfo("update available", {
             version: info.version,
@@ -1318,18 +2488,39 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const handleUpdateNotAvailable = Effect.gen(function* () {
+  const handleUpdateNotAvailable = Effect.fn("desktop.updates.handleUpdateNotAvailable")(function* (
+    eventEpoch: number,
+  ) {
+    if (channelEpoch !== eventEpoch) return;
+    if (hasStaleInFlightOperation() && Option.isNone(yield* activeUpdateAction)) return;
     const checkedAt = yield* currentIsoTimestamp;
     const state = yield* Ref.get(updateStateRef);
-    yield* setState(yield* noOfferState(state, checkedAt));
+    if (channelEpoch !== eventEpoch) return;
+    const applied = yield* setStateIfEpoch(eventEpoch, yield* noOfferState(state, checkedAt));
+    if (!applied) return;
     yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
     yield* logUpdaterInfo("no updates available");
-  }).pipe(Effect.withSpan("desktop.updates.handleUpdateNotAvailable"));
+  });
 
   const handleUpdaterError = Effect.fn("desktop.updates.handleUpdaterError")(function* (
     cause: unknown,
+    eventEpoch: number,
   ) {
+    if (channelEpoch !== eventEpoch) return;
     const activeAction = yield* activeUpdateAction;
+    if (Option.isNone(activeAction) && hasStaleInFlightOperation()) {
+      yield* logUpdaterInfo("discarding stale updater error after channel change");
+      return;
+    }
+    const feedFailure = updateFeedFailure(cause);
+    if (
+      Option.isNone(activeAction) &&
+      feedFailure?.reason === "registration" &&
+      normalizeDesktopUpdateChannel((yield* Ref.get(updateStateRef)).channel) !== "internal"
+    ) {
+      yield* logUpdaterInfo("discarding Internal registration error outside Internal channel");
+      return;
+    }
     const error = new DesktopUpdaterReportedError({
       operation: Option.match(activeAction, {
         onNone: () => "background" as const,
@@ -1349,7 +2540,8 @@ export const make = Effect.gen(function* () {
 
     if (Option.isNone(activeAction)) {
       const checkedAt = yield* currentIsoTimestamp;
-      yield* updateState(({ trackMismatch: _trackMismatch, ...current }) => ({
+      if (channelEpoch !== eventEpoch) return;
+      yield* updateStateIfEpoch(eventEpoch, ({ trackMismatch: _trackMismatch, ...current }) => ({
         ...current,
         status: "error",
         message: error.message,
@@ -1369,14 +2561,21 @@ export const make = Effect.gen(function* () {
 
   const handleDownloadProgress = Effect.fn("desktop.updates.handleDownloadProgress")(function* (
     raw: unknown,
+    eventEpoch: number,
   ) {
     yield* decodeDownloadProgressInfo(raw).pipe(
       Effect.flatMap(
         Effect.fn("desktop.updates.applyDownloadProgress")(function* (progress) {
+          if (channelEpoch !== eventEpoch) return;
+          if (hasStaleInFlightOperation() && Option.isNone(yield* activeUpdateAction)) return;
           const state = yield* Ref.get(updateStateRef);
           const percent = Math.floor(progress.percent);
           if (shouldBroadcastDownloadProgress(state, progress.percent) || state.message !== null) {
-            yield* setState(reduceDesktopUpdateStateOnDownloadProgress(state, progress.percent));
+            const applied = yield* setStateIfEpoch(
+              eventEpoch,
+              reduceDesktopUpdateStateOnDownloadProgress(state, progress.percent),
+            );
+            if (!applied) return;
           }
           const milestone = percent - (percent % 10);
           const lastLoggedMilestone = yield* Ref.get(lastLoggedDownloadMilestoneRef);
@@ -1402,11 +2601,15 @@ export const make = Effect.gen(function* () {
 
   const handleUpdateDownloaded = Effect.fn("desktop.updates.handleUpdateDownloaded")(function* (
     raw: unknown,
+    eventEpoch: number,
   ) {
     yield* decodeUpdateInfo(raw).pipe(
       Effect.flatMap(
         Effect.fn("desktop.updates.applyUpdateDownloaded")(function* (info) {
+          if (channelEpoch !== eventEpoch) return;
+          if (hasStaleInFlightOperation() && Option.isNone(yield* activeUpdateAction)) return;
           const state = yield* Ref.get(updateStateRef);
+          const expectedChannel = state.channel;
           // A download can finish after its track switch moved on; never offer that build.
           if (!(yield* offerable(info.version, state))) {
             yield* logUpdaterInfo("ignoring download outside the selected channel or its floor", {
@@ -1415,14 +2618,67 @@ export const make = Effect.gen(function* () {
             });
             // Its progress events left the updater "downloading", which would block every check.
             if (state.status === "downloading") {
-              yield* setState(
-                reduceDesktopUpdateStateOnNoUpdate(state, yield* currentIsoTimestamp),
+              if (channelEpoch !== eventEpoch) return;
+              const latestState = yield* Ref.get(updateStateRef);
+              if (latestState.channel !== expectedChannel) return;
+              yield* setStateIfEpoch(
+                eventEpoch,
+                reduceDesktopUpdateStateOnNoUpdate(latestState, yield* currentIsoTimestamp),
               );
             }
             return;
           }
+          const recordedMigration = (yield* Ref.get(versionDatabaseMigrationsRef)).get(
+            info.version,
+          );
+          const resolvedMigration =
+            parseOptionalDatabaseMigration(info.databaseMigration) ?? recordedMigration;
+          const compatibilityError = yield* checkDatabaseCompatibilityForVersion({
+            channel: state.channel,
+            targetVersion: info.version,
+            targetDatabaseMigration: resolvedMigration,
+          });
+          if (channelEpoch !== eventEpoch) {
+            yield* logUpdaterInfo("discarding stale update-downloaded event after channel change", {
+              version: info.version,
+              channel: expectedChannel,
+            });
+            return;
+          }
+          const latestState = yield* Ref.get(updateStateRef);
+          if (latestState.channel !== expectedChannel) {
+            return;
+          }
+          if (compatibilityError !== null) {
+            const checkedAt = yield* currentIsoTimestamp;
+            yield* logUpdaterWarning(
+              "blocking downloaded desktop update due to local database schema compatibility",
+              {
+                version: info.version,
+                channel: latestState.channel,
+                reason: compatibilityError,
+              },
+            );
+            const applied = yield* setStateIfEpoch(
+              eventEpoch,
+              reduceDesktopUpdateStateOnCheckFailure(
+                { ...latestState, availableVersion: null, downloadedVersion: null },
+                compatibilityError,
+                checkedAt,
+              ),
+            );
+            if (applied) {
+              yield* Ref.set(downloadedFileRef, Option.none());
+            }
+            return;
+          }
+          yield* recordVersionDatabaseMigration(info.version, resolvedMigration);
+          const applied = yield* setStateIfEpoch(
+            eventEpoch,
+            reduceDesktopUpdateStateOnDownloadComplete(latestState, info.version),
+          );
+          if (!applied) return;
           yield* Ref.set(downloadedFileRef, Option.fromNullishOr(info.downloadedFile));
-          yield* setState(reduceDesktopUpdateStateOnDownloadComplete(state, info.version));
           yield* logUpdaterInfo("update downloaded", { version: info.version });
         }),
       ),
@@ -1438,6 +2694,558 @@ export const make = Effect.gen(function* () {
         });
       }),
     );
+  });
+
+  const performSetChannel = Effect.fn("desktop.updates.setChannel")(function* (
+    requestedChannel: DesktopUpdateChannel,
+    options?: { readonly minimumVersion?: string | undefined },
+  ) {
+    const nextChannel = requestedChannel;
+    const channelToken = Symbol("channel");
+    yield* Effect.annotateCurrentSpan({ channel: nextChannel });
+    // A background check holds the updater only briefly, so wait it out instead of refusing.
+    const activeAction = yield* tryStartChannelChange(channelToken).pipe(
+      Effect.repeat({
+        while: (active) => Option.isSome(active) && active.value === "check",
+        schedule: Schedule.spaced(CHANNEL_CHANGE_RETRY_DELAY),
+        times: CHANNEL_CHANGE_RETRIES,
+      }),
+    );
+    if (Option.isSome(activeAction)) {
+      return yield* new DesktopUpdateActionInProgressError({
+        action: activeAction.value === "install-recovery" ? "install" : activeAction.value,
+        requestedChannel: nextChannel,
+      });
+    }
+
+    return yield* Effect.gen(function* () {
+      const initialEpoch = channelEpoch;
+      const crossing = normalizeDesktopUpdateChannel(nextChannel) !== buildChannel;
+      const minimumVersion = options?.minimumVersion;
+      const switchError = (message: string) =>
+        new DesktopUpdateChannelSwitchError({ channel: nextChannel, message });
+      const assertInternalCredentialsIfNeeded = Effect.gen(function* () {
+        if (normalizeDesktopUpdateChannel(nextChannel) !== "internal") {
+          return;
+        }
+        const latestSettings = yield* desktopSettings.get;
+        const decryptedToken =
+          latestSettings.internalDeviceToken !== undefined &&
+          latestSettings.internalDeviceRegistration !== undefined
+            ? yield* decryptInternalToken(latestSettings.internalDeviceToken)
+            : undefined;
+        if (decryptedToken === undefined) {
+          return yield* switchError(
+            m(msg("Register this device again to access Internal updates.")),
+          );
+        }
+      });
+
+      let previousState: DesktopUpdateState | null = null;
+      let previousFloor: Option.Option<string> = Option.none();
+      let activeDisabledReason: Option.Option<string> = Option.none();
+      let feedApplied = false;
+      let switchEpoch: number | null = null;
+
+      return yield* Effect.gen(function* () {
+        const decision = yield* channelTransitionSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            if (channelEpoch !== initialEpoch) {
+              return yield* switchError(
+                "Channel switch was superseded by another update channel change.",
+              );
+            }
+            const state = yield* Ref.get(updateStateRef);
+            if (
+              crossing &&
+              (minimumVersion === undefined ||
+                !desktopReleaseVersion.test(minimumVersion) ||
+                (!isJsonChannel(nextChannel) && minimumVersion === "0.0.0"))
+            ) {
+              return yield* switchError(
+                m(
+                  msg(
+                    "Review and confirm a compatible release before changing the update channel.",
+                  ),
+                ),
+              );
+            }
+            yield* assertInternalCredentialsIfNeeded;
+
+            const nextFloor = Option.fromNullishOr(minimumVersion);
+            const retained = state.downloadedVersion ?? state.availableVersion;
+            const persistChannel = desktopSettings
+              .setUpdateChannel(nextChannel, {
+                releaseFloor: crossing ? Option.getOrNull(nextFloor) : null,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new DesktopUpdateChannelPersistenceError({ channel: nextChannel, cause }),
+                ),
+              );
+
+            // A build from another track re-checks, so retrying a track switch finds an older release.
+            // So does a retained offer below the new floor, which must not install.
+            if (
+              nextChannel === state.channel &&
+              !crossing &&
+              !state.unrecoverable &&
+              (retained === null || isVersionOfferable(retained, state, nextFloor))
+            ) {
+              yield* persistChannel;
+              yield* Ref.set(releaseFloorRef, nextFloor);
+              return {
+                kind: "done" as const,
+                state: yield* Ref.get(updateStateRef),
+              };
+            }
+
+            const disabledReason = yield* resolveDisabledReason;
+            if (Option.isSome(disabledReason) || !(yield* Ref.get(updaterConfiguredRef))) {
+              if (crossing) {
+                return yield* switchError(
+                  m(msg("Automatic update checking must be available to verify a channel switch.")),
+                );
+              }
+              const updatedState = yield* Effect.uninterruptible(
+                persistChannel.pipe(
+                  Effect.andThen(bumpChannelEpoch),
+                  Effect.andThen(Ref.set(releaseFloorRef, nextFloor)),
+                  Effect.andThen(baseUpdateState(nextChannel, disabledReason)),
+                  Effect.tap(setState),
+                  Effect.andThen(Ref.get(updateStateRef)),
+                ),
+              );
+              return {
+                kind: "done" as const,
+                state: updatedState,
+              };
+            }
+
+            previousState = state;
+            previousFloor = yield* Ref.get(releaseFloorRef);
+            activeDisabledReason = disabledReason;
+            const nextEpoch = yield* applyAutoUpdaterChannel(
+              nextChannel,
+              isJsonChannel(state.channel),
+            );
+            switchEpoch = nextEpoch;
+            feedApplied = true;
+            if (channelEpoch !== nextEpoch) {
+              return yield* switchError(
+                "Channel switch was superseded by another update channel change.",
+              );
+            }
+            yield* Ref.set(releaseFloorRef, nextFloor);
+            const stateApplied = yield* setStateIfEpoch(
+              nextEpoch,
+              yield* baseUpdateState(nextChannel, disabledReason),
+            );
+            if (!stateApplied) {
+              return yield* switchError(
+                "Channel switch was superseded by another update channel change.",
+              );
+            }
+            return {
+              kind: "check" as const,
+              appliedEpoch: nextEpoch,
+              persistChannel,
+            };
+          }),
+        );
+
+        if (decision.kind === "done") {
+          return decision.state;
+        }
+
+        const { appliedEpoch, persistChannel } = decision;
+        const checked = yield* checkForUpdates("channel-change", "held", crossing);
+        if (channelEpoch !== appliedEpoch) {
+          return yield* switchError(
+            "Channel switch was superseded by another update channel change.",
+          );
+        }
+        const next = yield* Ref.get(updateStateRef);
+        if (next.status === "error" || (crossing && (!checked || !isOffered(next)))) {
+          return yield* switchError(
+            next.message ??
+              m(msg("No compatible {channel} update was found."), {
+                channel: trackLabel(nextChannel),
+              }),
+          );
+        }
+        return yield* channelTransitionSemaphore.withPermits(1)(
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              if (channelEpoch !== appliedEpoch) {
+                return yield* switchError(
+                  "Channel switch was superseded by another update channel change.",
+                );
+              }
+              yield* assertInternalCredentialsIfNeeded;
+              yield* persistChannel;
+              if (channelEpoch !== appliedEpoch) {
+                return yield* switchError(
+                  "Channel switch was superseded by another update channel change.",
+                );
+              }
+              return next;
+            }),
+          ),
+        );
+      }).pipe(
+        Effect.onExit((exit) => {
+          if (
+            Exit.isSuccess(exit) ||
+            !feedApplied ||
+            switchEpoch === null ||
+            previousState === null
+          ) {
+            return Effect.void;
+          }
+          const rollbackState = previousState;
+          const expectedEpoch = switchEpoch;
+          // Serialize full rollback with clearInternalDeviceRegistration / registerInternalDevice
+          // via channelTransitionSemaphore so a late rollback can never overwrite a Stable fallback.
+          return channelTransitionSemaphore.withPermits(1)(
+            Effect.gen(function* () {
+              const previousChannel = normalizeDesktopUpdateChannel(rollbackState.channel);
+              if (previousChannel === "internal") {
+                const latestSettings = yield* desktopSettings.get;
+                if (latestSettings.internalDeviceToken === undefined) {
+                  return;
+                }
+              }
+              const rollbackEpoch = yield* stateMutex.withPermits(1)(
+                Effect.sync(() => {
+                  if (channelEpoch !== expectedEpoch) {
+                    return null;
+                  }
+                  channelEpoch += 1;
+                  return channelEpoch;
+                }),
+              );
+              if (rollbackEpoch === null) {
+                return;
+              }
+              // The previous channel stays selected, but its old Electron offer is no longer valid.
+              const feedRestored = yield* applyAutoUpdaterChannel(
+                rollbackState.channel,
+                isJsonChannel(nextChannel),
+                { bumpEpoch: false, expectedEpoch: rollbackEpoch },
+              ).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+              if (channelEpoch !== rollbackEpoch) {
+                return;
+              }
+              if (previousChannel === "internal") {
+                const latestSettings = yield* desktopSettings.get;
+                if (!feedRestored || latestSettings.internalDeviceToken === undefined) {
+                  return;
+                }
+              }
+              yield* Ref.set(releaseFloorRef, previousFloor);
+              yield* setStateIfEpoch(
+                rollbackEpoch,
+                yield* baseUpdateState(rollbackState.channel, activeDisabledReason),
+              );
+            }),
+          );
+        }),
+      );
+    }).pipe(Effect.ensuring(finishUpdateAction("channel", channelToken)));
+  });
+
+  const getInternalDeviceRegistrationState = Effect.gen(function* () {
+    const settings = yield* desktopSettings.get;
+    const appUpdateYml = Option.getOrUndefined(yield* Ref.get(appUpdateYmlConfigRef));
+    const configuredFeed = ElectronUpdater.resolveChannelFeedUrl(appUpdateYml, "internal", {
+      allowLoopbackHttp: allowLoopbackInternalRelay(),
+    });
+    const configuredFeedUrl = configuredFeed?.href ?? null;
+    const defaultRelayOrigin =
+      configuredFeed?.origin ?? settings.internalDeviceRegistration?.relayOrigin ?? null;
+    const encryptionAvailable = yield* isTokenEncryptionAvailable;
+    const registered =
+      settings.internalDeviceToken !== undefined &&
+      settings.internalDeviceRegistration !== undefined;
+    return {
+      configuredFeedUrl,
+      defaultRelayOrigin,
+      encryptionAvailable,
+      registered,
+      registration: registered ? (settings.internalDeviceRegistration ?? null) : null,
+    } satisfies InternalDeviceRegistrationState;
+  });
+
+  const registerInternalDevice = Effect.fn("desktop.updates.registerInternalDevice")(function* (
+    input: InternalDeviceEnrollmentInput,
+  ) {
+    const enrollmentToken = input.enrollmentToken.trim();
+    if (enrollmentToken.length === 0) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: "Enrollment token is required.",
+      });
+    }
+    if (!(yield* isTokenEncryptionAvailable)) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message:
+          "OS keychain encryption is unavailable on this machine; cannot store Internal device credentials safely.",
+      });
+    }
+    const allowLoopbackHttp = allowLoopbackInternalRelay();
+    const appUpdateYml = Option.getOrUndefined(yield* Ref.get(appUpdateYmlConfigRef));
+    const configuredFeed = ElectronUpdater.resolveChannelFeedUrl(appUpdateYml, "internal", {
+      allowLoopbackHttp,
+    });
+    const rawRelayUrl = input.relayUrl?.trim();
+    let relayOrigin: string | undefined;
+    if (rawRelayUrl && rawRelayUrl.length > 0) {
+      relayOrigin = ElectronUpdater.parseInternalRelayOrigin(rawRelayUrl, { allowLoopbackHttp });
+      if (relayOrigin === undefined) {
+        return yield* new DesktopInternalDeviceRegistrationError({
+          message:
+            "Internal Release Relay URL must be a valid HTTPS origin without credentials, path, query, or hash.",
+        });
+      }
+    } else if (configuredFeed !== undefined) {
+      relayOrigin = configuredFeed.origin;
+    } else {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: "Internal Release Relay HTTPS URL is required.",
+      });
+    }
+
+    const platform =
+      environment.platform === "darwin" ||
+      environment.platform === "linux" ||
+      environment.platform === "win32"
+        ? environment.platform
+        : undefined;
+    const resolvedArch = isArm64HostRunningIntelBuild(environment.runtimeInfo)
+      ? "arm64"
+      : environment.processArch;
+    const arch = resolvedArch === "arm64" || resolvedArch === "x64" ? resolvedArch : undefined;
+    if (platform === undefined || arch === undefined) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: "Internal device registration is not supported on this platform architecture.",
+      });
+    }
+
+    const deviceId = yield* desktopSettings.getOrCreateInternalDeviceId.pipe(
+      Effect.mapError(
+        () =>
+          new DesktopInternalDeviceRegistrationError({
+            message: "Failed to persist the Internal device identifier.",
+          }),
+      ),
+    );
+    const deviceName = input.deviceName?.trim() || NodeOS.hostname().trim() || "CoByte Desktop";
+    const requestBody = yield* encodeInternalRegistrationRequestJson({
+      deviceId,
+      deviceName,
+      platform,
+      arch,
+      appVersion: environment.appVersion,
+    }).pipe(
+      Effect.mapError(
+        () =>
+          new DesktopInternalDeviceRegistrationError({
+            message: "Failed to encode the Internal device registration request.",
+          }),
+      ),
+    );
+
+    const response = yield* Effect.tryPromise({
+      try: () =>
+        relayFetch(`${relayOrigin}/v1/devices/register`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${enrollmentToken}`,
+            "Content-Type": "application/json",
+            "X-CoByte-Update-Channel": "internal",
+          },
+          credentials: "omit",
+          redirect: "error",
+          signal: AbortSignal.timeout(INTERNAL_REGISTER_TIMEOUT_MS),
+          body: requestBody,
+        }),
+      catch: () =>
+        new DesktopInternalDeviceRegistrationError({
+          message: "Could not reach the Internal Release Relay.",
+        }),
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: "Enrollment token was rejected by the Internal Release Relay.",
+      });
+    }
+    if (!response.ok) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: `Internal Release Relay rejected device registration (HTTP ${response.status}).`,
+      });
+    }
+
+    const rawJson = yield* Effect.tryPromise({
+      try: () => response.json() as Promise<unknown>,
+      catch: () =>
+        new DesktopInternalDeviceRegistrationError({
+          message: "Internal Release Relay returned invalid JSON.",
+        }),
+    });
+    const decoded = Option.getOrUndefined(decodeInternalRegistrationResponse(rawJson));
+    if (decoded === undefined) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: "Internal Release Relay returned an invalid registration response.",
+      });
+    }
+    const normalizedResponseOrigin = ElectronUpdater.parseInternalRelayOrigin(decoded.relayOrigin, {
+      allowLoopbackHttp,
+    });
+    if (normalizedResponseOrigin !== relayOrigin) {
+      return yield* new DesktopInternalDeviceRegistrationError({
+        message: "Internal Release Relay returned a mismatched relay origin.",
+      });
+    }
+
+    const encryptedToken = yield* encryptInternalToken(decoded.deviceToken);
+    yield* channelTransitionSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        yield* desktopSettings
+          .setInternalDeviceRegistration({
+            token: encryptedToken,
+            metadata: {
+              deviceId: decoded.deviceId,
+              registeredAt: decoded.registeredAt,
+              ...(decoded.expiresAt ? { expiresAt: decoded.expiresAt } : {}),
+              relayOrigin,
+            },
+          })
+          .pipe(
+            Effect.mapError(
+              () =>
+                new DesktopInternalDeviceRegistrationError({
+                  message: "Failed to save encrypted Internal device credentials.",
+                }),
+            ),
+          );
+
+        const currentState = yield* Ref.get(updateStateRef);
+        const isConfigured = yield* Ref.get(updaterConfiguredRef);
+        if (isConfigured && currentState.status !== "disabled") {
+          if (
+            currentState.unrecoverable ||
+            normalizeDesktopUpdateChannel(currentState.channel) === "internal"
+          ) {
+            yield* setState(yield* baseUpdateState(currentState.channel, Option.none()));
+          }
+          if (normalizeDesktopUpdateChannel(currentState.channel) === "internal") {
+            yield* applyAutoUpdaterChannel("internal").pipe(
+              Effect.catchTags({
+                DesktopUpdateChannelSwitchError: (error) => failTerminally(error.message, "check"),
+              }),
+            );
+          }
+        }
+      }),
+    );
+
+    return yield* getInternalDeviceRegistrationState;
+  });
+
+  const clearInternalDeviceRegistration = Effect.fn(
+    "desktop.updates.clearInternalDeviceRegistration",
+  )(function* (options?: { readonly revokeRemote?: boolean | undefined }) {
+    const settings = yield* desktopSettings.get;
+    if (
+      options?.revokeRemote !== false &&
+      settings.internalDeviceToken !== undefined &&
+      settings.internalDeviceRegistration?.relayOrigin !== undefined
+    ) {
+      const relayOrigin = ElectronUpdater.parseInternalRelayOrigin(
+        settings.internalDeviceRegistration.relayOrigin,
+        { allowLoopbackHttp: allowLoopbackInternalRelay() },
+      );
+      const token = yield* decryptInternalToken(settings.internalDeviceToken);
+      if (relayOrigin !== undefined && token !== undefined) {
+        const revokeBody = yield* encodeInternalRevokeRequestJson({
+          deviceId: settings.internalDeviceRegistration.deviceId,
+        }).pipe(Effect.option);
+        if (Option.isSome(revokeBody)) {
+          yield* Effect.tryPromise({
+            try: () =>
+              relayFetch(`${relayOrigin}/v1/devices/revoke`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json",
+                  "X-CoByte-Update-Channel": "internal",
+                },
+                credentials: "omit",
+                redirect: "error",
+                signal: AbortSignal.timeout(INTERNAL_REVOKE_TIMEOUT_MS),
+                body: revokeBody.value,
+              }),
+            catch: () => undefined,
+          }).pipe(Effect.ignore);
+        }
+      }
+    }
+
+    yield* channelTransitionSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const latestSettings = yield* desktopSettings.get;
+        const currentState = yield* Ref.get(updateStateRef);
+        const wasInternal =
+          normalizeDesktopUpdateChannel(currentState.channel) === "internal" ||
+          normalizeDesktopUpdateChannel(latestSettings.updateChannel) === "internal";
+        const fallbackFloor =
+          wasInternal && buildChannel !== "stable" ? environment.appVersion : null;
+
+        yield* desktopSettings
+          .clearInternalDeviceRegistration(
+            wasInternal
+              ? {
+                  nextChannel: "stable",
+                  nextReleaseFloor: fallbackFloor,
+                }
+              : undefined,
+          )
+          .pipe(
+            Effect.mapError(
+              () =>
+                new DesktopInternalDeviceRegistrationError({
+                  message: wasInternal
+                    ? "Failed to clear stored Internal device credentials and switch to the Stable update channel."
+                    : "Failed to clear stored Internal device credentials.",
+                }),
+            ),
+          );
+
+        if (wasInternal) {
+          yield* bumpChannelEpoch;
+          yield* releaseStaleInFlightAction;
+          const disabledReason = yield* resolveDisabledReason;
+          yield* Ref.set(releaseFloorRef, Option.fromNullishOr(fallbackFloor));
+          yield* Ref.set(downloadedFileRef, Option.none());
+          yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
+          if (yield* Ref.get(updaterConfiguredRef)) {
+            yield* applyAutoUpdaterChannel("stable", true).pipe(
+              Effect.catch(() => Ref.set(appliedChannelRef, null)),
+            );
+          } else {
+            yield* Ref.set(appliedChannelRef, null);
+          }
+          yield* setState(yield* baseUpdateState("stable", disabledReason));
+        }
+      }),
+    );
+
+    return yield* getInternalDeviceRegistrationState;
   });
 
   return DesktopUpdates.of({
@@ -1457,10 +3265,19 @@ export const make = Effect.gen(function* () {
     disabledReason: resolveDisabledReason,
     configure: Effect.gen(function* () {
       const context = yield* Effect.context<never>();
-      // Runs synchronously up to the first await, so a check's outcome is applied before the
-      // check's promise resolves and wakes the actions waiting on it.
-      const runEffect = (effect: Effect.Effect<void>) => {
-        void Effect.runPromiseWith(context)(effect);
+      // Track each event handler under its captured channel epoch so checks/downloads wait for
+      // async DB probes while stale-epoch probes never block or overwrite a new channel.
+      const runTrackedEffect = (eventEpoch: number, effect: Effect.Effect<void>) => {
+        let tracked!: Promise<void>;
+        tracked = Effect.runPromiseWith(context)(effect)
+          .then(
+            () => undefined,
+            () => undefined,
+          )
+          .finally(() => {
+            inFlightUpdaterEvents.delete(tracked);
+          });
+        inFlightUpdaterEvents.set(tracked, eventEpoch);
       };
 
       const appUpdateYmlConfig = yield* readAppUpdateYml;
@@ -1483,6 +3300,19 @@ export const make = Effect.gen(function* () {
       }
 
       const settings = yield* desktopSettings.get;
+      const savedChannel = normalizeDesktopUpdateChannel(settings.updateChannel);
+      const isLegacyUnverifiedStableFloor =
+        savedChannel === "stable" && settings.updateReleaseFloor === "0.0.0";
+      if (savedChannel === buildChannel || isLegacyUnverifiedStableFloor) {
+        if (settings.updateReleaseFloor !== undefined) {
+          yield* desktopSettings.setUpdateReleaseFloor(null).pipe(Effect.ignore);
+        }
+      } else if (
+        settings.updateReleaseFloor !== undefined &&
+        desktopReleaseVersion.test(settings.updateReleaseFloor)
+      ) {
+        yield* Ref.set(releaseFloorRef, Option.some(settings.updateReleaseFloor));
+      }
       const disabledReason = yield* resolveDisabledReason;
       yield* Ref.set(desktopState.canInstallUpdates, Option.isNone(disabledReason));
       yield* setState(yield* baseUpdateState(settings.updateChannel, disabledReason));
@@ -1509,139 +3339,42 @@ export const make = Effect.gen(function* () {
       }
 
       yield* electronUpdater.on("checking-for-update", () => {
-        runEffect(
-          logUpdaterInfo("looking for updates").pipe(
-            Effect.withSpan("desktop.updates.handleCheckingForUpdate"),
+        const eventEpoch = resolveNativeEventEpoch("check");
+        runTrackedEffect(
+          eventEpoch,
+          Effect.suspend(() =>
+            channelEpoch === eventEpoch
+              ? logUpdaterInfo("looking for updates").pipe(
+                  Effect.withSpan("desktop.updates.handleCheckingForUpdate"),
+                )
+              : Effect.void,
           ),
         );
       });
       yield* electronUpdater.on("update-available", (info: unknown) => {
-        runEffect(handleUpdateAvailable(info));
+        const eventEpoch = resolveNativeEventEpoch("check");
+        runTrackedEffect(eventEpoch, handleUpdateAvailable(info, eventEpoch));
       });
       yield* electronUpdater.on("update-not-available", () => {
-        runEffect(handleUpdateNotAvailable);
+        const eventEpoch = resolveNativeEventEpoch("check");
+        runTrackedEffect(eventEpoch, handleUpdateNotAvailable(eventEpoch));
       });
       yield* electronUpdater.on("error", (error: unknown) => {
-        runEffect(handleUpdaterError(error));
+        const eventEpoch = resolveNativeEventEpoch("error");
+        runTrackedEffect(eventEpoch, handleUpdaterError(error, eventEpoch));
       });
       yield* electronUpdater.on("download-progress", (progress: unknown) => {
-        runEffect(handleDownloadProgress(progress));
+        const eventEpoch = resolveNativeEventEpoch("download");
+        runTrackedEffect(eventEpoch, handleDownloadProgress(progress, eventEpoch));
       });
       yield* electronUpdater.on("update-downloaded", (info: unknown) => {
-        runEffect(handleUpdateDownloaded(info));
+        const eventEpoch = resolveNativeEventEpoch("download");
+        runTrackedEffect(eventEpoch, handleUpdateDownloaded(info, eventEpoch));
       });
 
       yield* startUpdatePollers;
     }).pipe(Effect.withSpan("desktop.updates.configure")),
-    setChannel: Effect.fn("desktop.updates.setChannel")(function* (
-      requestedChannel: DesktopUpdateChannel,
-      options?: { readonly minimumVersion?: string | undefined },
-    ) {
-      const nextChannel = requestedChannel;
-      yield* Effect.annotateCurrentSpan({ channel: nextChannel });
-      // A background check holds the updater only briefly, so wait it out instead of refusing.
-      const activeAction = yield* tryStartChannelChange.pipe(
-        Effect.repeat({
-          while: (active) => Option.isSome(active) && active.value === "check",
-          schedule: Schedule.spaced(CHANNEL_CHANGE_RETRY_DELAY),
-          times: CHANNEL_CHANGE_RETRIES,
-        }),
-      );
-      if (Option.isSome(activeAction)) {
-        return yield* new DesktopUpdateActionInProgressError({
-          action: activeAction.value === "install-recovery" ? "install" : activeAction.value,
-          requestedChannel: nextChannel,
-        });
-      }
-
-      return yield* Effect.gen(function* () {
-        const state = yield* Ref.get(updateStateRef);
-        const crossing = normalizeDesktopUpdateChannel(nextChannel) !== buildChannel;
-        const minimumVersion = options?.minimumVersion;
-        const switchError = (message: string) =>
-          new DesktopUpdateChannelSwitchError({ channel: nextChannel, message });
-        if (
-          crossing &&
-          (minimumVersion === undefined || !desktopReleaseVersion.test(minimumVersion))
-        ) {
-          return yield* switchError(
-            m(msg("Review and confirm a compatible release before changing the update channel.")),
-          );
-        }
-        const nextFloor = Option.fromNullishOr(minimumVersion);
-        const retained = state.downloadedVersion ?? state.availableVersion;
-        const persistChannel = desktopSettings
-          .setUpdateChannel(nextChannel)
-          .pipe(
-            Effect.mapError(
-              (cause) => new DesktopUpdateChannelPersistenceError({ channel: nextChannel, cause }),
-            ),
-          );
-        // A build from another track re-checks, so retrying a track switch finds an older release.
-        // So does a retained offer below the new floor, which must not install.
-        if (
-          nextChannel === state.channel &&
-          !crossing &&
-          !state.unrecoverable &&
-          (retained === null || isVersionOfferable(retained, state, nextFloor))
-        ) {
-          yield* persistChannel;
-          yield* Ref.set(releaseFloorRef, nextFloor);
-          return state;
-        }
-
-        const disabledReason = yield* resolveDisabledReason;
-        if (Option.isSome(disabledReason) || !(yield* Ref.get(updaterConfiguredRef))) {
-          if (crossing) {
-            return yield* switchError(
-              m(msg("Automatic update checking must be available to verify a channel switch.")),
-            );
-          }
-          yield* Effect.uninterruptible(
-            persistChannel.pipe(
-              Effect.andThen(Ref.set(releaseFloorRef, nextFloor)),
-              Effect.andThen(baseUpdateState(nextChannel, disabledReason)),
-              Effect.tap(setState),
-            ),
-          );
-          return yield* Ref.get(updateStateRef);
-        }
-
-        const previousFloor = yield* Ref.get(releaseFloorRef);
-        let feedApplied = false;
-        return yield* Effect.gen(function* () {
-          yield* applyAutoUpdaterChannel(nextChannel, isJsonChannel(state.channel));
-          feedApplied = true;
-          yield* Ref.set(releaseFloorRef, nextFloor);
-          yield* setState(yield* baseUpdateState(nextChannel, disabledReason));
-          const checked = yield* checkForUpdates("channel-change", "held", crossing);
-          const next = yield* Ref.get(updateStateRef);
-          if (next.status === "error" || (crossing && (!checked || !isOffered(next)))) {
-            return yield* switchError(
-              next.message ??
-                m(msg("No compatible {channel} update was found."), {
-                  channel: trackLabel(nextChannel),
-                }),
-            );
-          }
-          return yield* Effect.uninterruptible(persistChannel.pipe(Effect.as(next)));
-        }).pipe(
-          Effect.onExit((exit) => {
-            if (Exit.isSuccess(exit) || !feedApplied) return Effect.void;
-            // The previous channel stays selected, but its old Electron offer is no longer valid.
-            return Ref.set(releaseFloorRef, previousFloor).pipe(
-              Effect.andThen(
-                applyAutoUpdaterChannel(state.channel, isJsonChannel(nextChannel)).pipe(
-                  Effect.ignore,
-                ),
-              ),
-              Effect.andThen(baseUpdateState(state.channel, disabledReason)),
-              Effect.flatMap(setState),
-            );
-          }),
-        );
-      }).pipe(Effect.ensuring(finishUpdateAction("channel")));
-    }),
+    setChannel: performSetChannel,
     check: Effect.fn("desktop.updates.check")(function* (
       reason: string,
       options?: { readonly allowDowngrade?: boolean },
@@ -1673,6 +3406,9 @@ export const make = Effect.gen(function* () {
     installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
       return installWithExpectedVersion(expectedVersion);
     }),
+    getInternalDeviceRegistration: getInternalDeviceRegistrationState,
+    registerInternalDevice,
+    clearInternalDeviceRegistration,
   });
 });
 

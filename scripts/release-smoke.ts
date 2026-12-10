@@ -143,6 +143,45 @@ releaseDate: '2026-03-08T10:36:07.540Z'
   return { arm64Path, x64Path };
 }
 
+function writeLinuxManifestFixtures(
+  targetRoot: string,
+  channel: string,
+): { arm64Path: string; x64Path: string } {
+  const assetDirectory = NodePath.resolve(targetRoot, "release-assets");
+  NodeFS.mkdirSync(assetDirectory, { recursive: true });
+
+  const arm64Path = NodePath.resolve(assetDirectory, `${channel}-linux-arm64.yml`);
+  const x64Path = NodePath.resolve(assetDirectory, `${channel}-linux.yml`);
+
+  NodeFS.writeFileSync(
+    arm64Path,
+    `version: 9.9.9-smoke.0
+files:
+  - url: CoByte-9.9.9-smoke.0-arm64.AppImage
+    sha512: arm64appimage
+    size: 126621344
+path: CoByte-9.9.9-smoke.0-arm64.AppImage
+sha512: arm64appimage
+releaseDate: '2026-03-08T10:32:14.587Z'
+`,
+  );
+
+  NodeFS.writeFileSync(
+    x64Path,
+    `version: 9.9.9-smoke.0
+files:
+  - url: CoByte-9.9.9-smoke.0-x86_64.AppImage
+    sha512: x64appimage
+    size: 132000112
+path: CoByte-9.9.9-smoke.0-x86_64.AppImage
+sha512: x64appimage
+releaseDate: '2026-03-08T10:36:07.540Z'
+`,
+  );
+
+  return { arm64Path, x64Path };
+}
+
 function writeWindowsBuilderDebugFixtures(targetRoot: string): {
   arm64Path: string;
   x64Path: string;
@@ -281,6 +320,9 @@ try {
   const { arm64Path: previewWinArm64Path, x64Path: previewWinX64Path } =
     writeWindowsManifestFixtures(tempRoot, "preview");
   const mergedPreviewWindowsManifestPath = NodePath.resolve(tempRoot, "release-assets/preview.yml");
+  writeLinuxManifestFixtures(tempRoot, "latest");
+  writeLinuxManifestFixtures(tempRoot, "nightly");
+  writeLinuxManifestFixtures(tempRoot, "preview");
   const { arm64Path: winDebugArm64Path, x64Path: winDebugX64Path } =
     writeWindowsBuilderDebugFixtures(tempRoot);
   NodeChildProcess.execFileSync(

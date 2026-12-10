@@ -46,25 +46,36 @@ public struct RelayReconnectPolicy: Equatable, Sendable {
 
     public func validate() throws {
         guard initialDelay >= 0, initialDelay.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("initialDelay must be finite and >= 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("initialDelay must be finite and >= 0.", zh: "initialDelay 必须为有限数值且 >= 0。")
+            )
         }
         guard maxDelay >= initialDelay, maxDelay.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("maxDelay must be finite and >= initialDelay.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("maxDelay must be finite and >= initialDelay.", zh: "maxDelay 必须为有限数值且 >= initialDelay。")
+            )
         }
         guard multiplier >= 1.0, multiplier.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("multiplier must be finite and >= 1.0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("multiplier must be finite and >= 1.0.", zh: "multiplier 必须为有限数值且 >= 1.0。")
+            )
         }
         guard jitterFactor >= 0.0, jitterFactor <= 1.0, jitterFactor.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("jitterFactor must be within 0...1.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("jitterFactor must be within 0...1.", zh: "jitterFactor 必须在 0...1 范围内。")
+            )
         }
         if let maxAttempts, maxAttempts < 0 {
-            throw RelayClientConnectorError.invalidConfiguration("maxAttempts must be >= 0 when specified.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("maxAttempts must be >= 0 when specified.", zh: "指定 maxAttempts 时必须 >= 0。")
+            )
         }
     }
 }
 
 /// Connection configuration for `RelayClientConnector`.
 public struct RelayClientConfiguration: Equatable, Sendable {
+    public static let pairPath = "/v1/remote/pair"
     public static let exchangePath = "/v1/remote/exchange"
     public static let eventsPath = "/v1/remote/events"
     public static let maxRouteTokenByteCount = 256
@@ -83,19 +94,23 @@ public struct RelayClientConfiguration: Equatable, Sendable {
     public let maxRequestRetries: Int
     public let maxEventBufferSize: Int
     public let maxOutboxEntries: Int
+    /// Permits cleartext `http://` ONLY for private RFC1918 / Tailscale CGNAT / ULA / loopback hosts
+    /// that have been explicitly validated as private LAN/direct endpoints. Public `http://` remains forbidden.
+    public let allowVerifiedPrivateLanHTTP: Bool
 
     public init(
         baseURL: URL,
-        routeToken: String,
+        routeToken: String = "",
         deviceToken: String? = nil,
         requestTimeout: TimeInterval = 12.0,
         streamConnectTimeout: TimeInterval = 15.0,
-        streamIdleTimeout: TimeInterval = 60.0,
+        streamIdleTimeout: TimeInterval = 25.0,
         preferBinaryTransport: Bool = true,
         reconnectPolicy: RelayReconnectPolicy = RelayReconnectPolicy(),
         maxRequestRetries: Int = 2,
         maxEventBufferSize: Int = defaultMaxEventBufferSize,
-        maxOutboxEntries: Int = defaultMaxOutboxEntries
+        maxOutboxEntries: Int = defaultMaxOutboxEntries,
+        allowVerifiedPrivateLanHTTP: Bool = false
     ) {
         self.baseURL = baseURL
         self.routeToken = routeToken
@@ -108,11 +123,17 @@ public struct RelayClientConfiguration: Equatable, Sendable {
         self.maxRequestRetries = maxRequestRetries
         self.maxEventBufferSize = maxEventBufferSize
         self.maxOutboxEntries = maxOutboxEntries
+        self.allowVerifiedPrivateLanHTTP = allowVerifiedPrivateLanHTTP
     }
 
     /// Unpadded base64url SHA-256 digest of `routeToken` sent in `X-CoByte-Route`.
     public var routeHeaderValue: String {
         Data(SHA256.hash(data: Data(routeToken.utf8))).base64URLEncodedString()
+    }
+
+    /// Resolved `/v1/remote/pair` 1-step pairing endpoint URL with no query or fragment.
+    public var pairURL: URL {
+        endpointURL(path: Self.pairPath)
     }
 
     /// Resolved `/v1/remote/exchange` endpoint URL with no query or fragment.
@@ -125,17 +146,19 @@ public struct RelayClientConfiguration: Equatable, Sendable {
         endpointURL(path: Self.eventsPath)
     }
 
-    /// Builds standard authenticated headers for `/v1/remote/*` requests.
+    /// Builds standard headers for `/v1/remote/*` requests, omitting relay route headers for direct/cloud URLs.
     public func authorizationHeaders(
         contentType: String,
         accept: String? = nil
     ) -> [String: String] {
         var headers: [String: String] = [
-            "Authorization": "Bearer \(routeToken)",
-            "X-CoByte-Route": routeHeaderValue,
             "Content-Type": contentType,
             "Cache-Control": "no-store",
         ]
+        if !routeToken.isEmpty {
+            headers["Authorization"] = "Bearer \(routeToken)"
+            headers["X-CoByte-Route"] = routeHeaderValue
+        }
         if let deviceToken, !deviceToken.isEmpty {
             headers["X-CoByte-Device"] = deviceToken
         }
@@ -151,53 +174,102 @@ public struct RelayClientConfiguration: Equatable, Sendable {
               let host = components.host?.lowercased(),
               !host.isEmpty
         else {
-            throw RelayClientConnectorError.invalidConfiguration("baseURL must include a valid scheme and host.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText(
+                    "baseURL must include a valid scheme and host.",
+                    zh: "服务器地址必须包含有效的协议和主机名。"
+                )
+            )
         }
         guard components.user == nil, components.password == nil else {
-            throw RelayClientConnectorError.invalidConfiguration("baseURL must not embed credentials.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText(
+                    "baseURL must not embed credentials.",
+                    zh: "服务器地址不能内嵌账号密码。"
+                )
+            )
         }
         guard components.query == nil, components.fragment == nil else {
-            throw RelayClientConnectorError.invalidConfiguration("baseURL must not contain query parameters or fragments.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText(
+                    "baseURL must not contain query parameters or fragments.",
+                    zh: "服务器地址不能包含查询参数或片段标识。"
+                )
+            )
         }
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-        guard scheme == "https" || (scheme == "http" && isLoopback) else {
-            throw RelayClientConnectorError.invalidConfiguration("baseURL must use https:// or loopback http://.")
-        }
-        guard !routeToken.isEmpty, routeToken.utf8.count <= Self.maxRouteTokenByteCount else {
+        let isVerifiedPrivateLan = allowVerifiedPrivateLanHTTP && LanDirectController.isPrivateLanAddress(host)
+        guard scheme == "https" || (scheme == "http" && (isLoopback || isVerifiedPrivateLan)) else {
             throw RelayClientConnectorError.invalidConfiguration(
-                "routeToken must be 1...\(Self.maxRouteTokenByteCount) UTF-8 bytes."
+                LocalizedText(
+                    "baseURL must use https://, loopback http://, or a verified private LAN http:// candidate.",
+                    zh: "服务器地址必须使用 https://、本地回环 http:// 或已验证的私网局域网 http://。"
+                )
+            )
+        }
+        guard routeToken.utf8.count <= Self.maxRouteTokenByteCount else {
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText(
+                    "routeToken must be <= \(Self.maxRouteTokenByteCount) UTF-8 bytes.",
+                    zh: "路由令牌长度不能超过 \(Self.maxRouteTokenByteCount) 字节（UTF-8）。"
+                )
             )
         }
         guard !routeToken.contains("\r"), !routeToken.contains("\n") else {
-            throw RelayClientConnectorError.invalidConfiguration("routeToken must not contain CR/LF characters.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText(
+                    "routeToken must not contain CR/LF characters.",
+                    zh: "路由令牌不能包含换行符。"
+                )
+            )
         }
         if let deviceToken {
             guard deviceToken.utf8.count <= Self.maxDeviceTokenByteCount else {
                 throw RelayClientConnectorError.invalidConfiguration(
-                    "deviceToken must be <= \(Self.maxDeviceTokenByteCount) UTF-8 bytes."
+                    LocalizedText(
+                        "deviceToken must be <= \(Self.maxDeviceTokenByteCount) UTF-8 bytes.",
+                        zh: "设备令牌长度不能超过 \(Self.maxDeviceTokenByteCount) 字节（UTF-8）。"
+                    )
                 )
             }
             guard !deviceToken.contains("\r"), !deviceToken.contains("\n") else {
-                throw RelayClientConnectorError.invalidConfiguration("deviceToken must not contain CR/LF characters.")
+                throw RelayClientConnectorError.invalidConfiguration(
+                    LocalizedText(
+                        "deviceToken must not contain CR/LF characters.",
+                        zh: "设备令牌不能包含换行符。"
+                    )
+                )
             }
         }
         guard requestTimeout > 0, requestTimeout.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("requestTimeout must be finite and > 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("requestTimeout must be finite and > 0.", zh: "requestTimeout 必须为有限数值且 > 0。")
+            )
         }
         guard streamConnectTimeout > 0, streamConnectTimeout.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("streamConnectTimeout must be finite and > 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("streamConnectTimeout must be finite and > 0.", zh: "streamConnectTimeout 必须为有限数值且 > 0。")
+            )
         }
         guard streamIdleTimeout > 0, streamIdleTimeout.isFinite else {
-            throw RelayClientConnectorError.invalidConfiguration("streamIdleTimeout must be finite and > 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("streamIdleTimeout must be finite and > 0.", zh: "streamIdleTimeout 必须为有限数值且 > 0。")
+            )
         }
         guard maxRequestRetries >= 0 else {
-            throw RelayClientConnectorError.invalidConfiguration("maxRequestRetries must be >= 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("maxRequestRetries must be >= 0.", zh: "maxRequestRetries 必须 >= 0。")
+            )
         }
         guard maxEventBufferSize > 0 else {
-            throw RelayClientConnectorError.invalidConfiguration("maxEventBufferSize must be > 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("maxEventBufferSize must be > 0.", zh: "maxEventBufferSize 必须 > 0。")
+            )
         }
         guard maxOutboxEntries > 0 else {
-            throw RelayClientConnectorError.invalidConfiguration("maxOutboxEntries must be > 0.")
+            throw RelayClientConnectorError.invalidConfiguration(
+                LocalizedText("maxOutboxEntries must be > 0.", zh: "maxOutboxEntries 必须 > 0。")
+            )
         }
         try reconnectPolicy.validate()
     }

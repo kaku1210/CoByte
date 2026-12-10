@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "CoByte",
+    defaultLocalization: "en",
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "CoByteCore", targets: ["CoByteCore"]),
@@ -13,9 +14,16 @@ let package = Package(
     ],
     targets: [
         .target(name: "CoByteCore"),
-        .target(name: "CoByteUI", dependencies: ["CoByteCore"]),
-        .target(name: "CoBytePluginUI"),
-        .executableTarget(name: "CoByteApp", dependencies: ["CoByteCore", "CoByteUI"]),
+        .target(
+            name: "CoBytePluginUI",
+            dependencies: ["CoByteCore"],
+            resources: [
+                .process("Resources"),
+            ]
+        ),
+        .target(name: "CoByteUI", dependencies: ["CoByteCore", "CoBytePluginUI"]),
+        .executableTarget(name: "CoByteApp", dependencies: ["CoByteCore", "CoByteUI", "CoBytePluginUI"]),
         .testTarget(name: "CoByteCoreTests", dependencies: ["CoByteCore"]),
+        .testTarget(name: "CoBytePluginUITests", dependencies: ["CoByteCore", "CoBytePluginUI"]),
     ]
 )

@@ -271,6 +271,8 @@ it("app-stream-assistant-turn", async () => {
     let text = "";
     for (let delta = 0; delta < STREAM_DELTAS; delta++) {
       text += `word${delta}\n\n`;
+      // A task after the frame lets ResizeObserver and scroll corrections finish before input.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       await act(() =>
         emitThreadEvent(LIVE, {
           type: "turn-item.updated",

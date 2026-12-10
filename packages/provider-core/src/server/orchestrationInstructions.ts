@@ -32,7 +32,7 @@ Ordinary coding tasks need no CoByte tools.
 - Right-side task list: when asked to add, update, read, or clear tasks in the task list, or when tracking multi-step work without a native \`update_plan\` tool, call \`cobyte_task_list\`.
 - Another machine: \`cobyte_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to CoByte tools.
 - Unlinked ("delegate this to my vps"): \`cobyte_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
+- In your reply, mention a thread by its plain Markdown link, verbatim, never wrapped in backticks and never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
 - CoByte tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
@@ -219,7 +219,7 @@ export function buildCoordinatorInstructions(
             "- Call `orchestrator_capabilities` once to read `coordinator.tiers`; if `orchestrator_capabilities`, `delegate_task`, or `cobyte_coordinator_route` are deferred tools, load them first (e.g. via `ToolSearch`) before starting multi-file or multi-step work. Omit `target` to follow pinned tier defaults or pass an explicit target for matched specialist routes. Never use review-only connections for routine execution.",
             ...(hasExplicitReviewPolicy
               ? [
-                  `- Independent AI Review policies: At design sign-off=\`${activeReviewSettings.planReview}\`, Before feature delivery=\`${activeReviewSettings.deliveryReview}\`${activeReviewSettings.oneTimeOverride && !activeReviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${activeReviewSettings.oneTimeOverride.stage})` : ""}. Dispatch/record via \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): return obtainable missing evidence before paying for a reviewer, pass \`reviewTrigger\` and \`reviewMethod\` separately from stored policy, keep single-pass isolated/tool-less, and reuse matching 8-tuple receipts without mutating stored policies.`,
+                  `- Independent AI Review policies: At design sign-off=\`${activeReviewSettings.planReview}\`, Before feature delivery=\`${activeReviewSettings.deliveryReview}\`${activeReviewSettings.oneTimeOverride && !activeReviewSettings.oneTimeOverride.consumedAt ? ` (one-time override pending for ${activeReviewSettings.oneTimeOverride.stage})` : ""} (auto caps: design<=1, delivery<=2). Use \`cobyte_coordinator_route\` (\`dispatch_review\` / \`record_review\` / \`update_review_policy\`): supply missing evidence first, pass \`deltaDiff\` on Round 2 (host reuses the Deep session + Prior Review Ledger), fix non-blocking notes locally with 0 re-review, and stop + escalate to the user on \`stopRedispatching\`/\`escalatedToUser\`.`,
                   ...(activeConditionalRoutes.length > 0
                     ? [`- Review guardrail: ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`]
                     : []),
@@ -414,7 +414,7 @@ export function buildAiReviewPolicyInstructions(
           `- Pending one-time override: stage=\`${activeOverride.stage}\`${activeOverride.method ? `, method=\`${activeOverride.method}\`` : ""}${activeOverride.artifactScope ? `, scope=\`${sanitizeInlineLine(activeOverride.artifactScope, 120)}\`` : ""} (applies once without changing stored policies).`,
         ]
       : []),
-    "- Follow the `ai-review` protocol via `cobyte_coordinator_route` (`dispatch_review`, `record_review`, `update_review_policy`, `get_review_state`): return obtainable missing evidence to its owner before contacting a reviewer, pass `reviewTrigger` (`policy` vs `explicit_user_once`) and `reviewMethod` (`single_turn` vs `deep`) separately from stored policies, and never fabricate reviewer verdicts or bypass missing bindings.",
+    "- Follow the `ai-review` protocol via `cobyte_coordinator_route` (`dispatch_review`, `record_review`, `update_review_policy`, `get_review_state`): supply missing evidence first, pass `reviewTrigger` and `reviewMethod` separately from stored policies, pass `deltaDiff` on Round 2 (automatic caps: design<=1, delivery<=2; non-blocking advisory notes fix locally without re-review; stop and ask the user if blocking findings remain at the cap), and never fabricate verdicts or bypass missing bindings.",
     ...(hasConditionalRoutes ? [`- ${AI_REVIEW_SPECIALIST_STYLE_GUARDRAIL}`] : []),
   ];
   return clampUtf8(lines.join("\n"), 1_200);

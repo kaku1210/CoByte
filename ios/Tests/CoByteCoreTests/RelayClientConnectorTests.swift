@@ -299,7 +299,10 @@ final class RelayClientConnectorTests: XCTestCase {
             XCTAssertEqual(json["op"] as? String, "pair.confirm")
             let params = try XCTUnwrap(json["params"] as? [String: Any])
             XCTAssertEqual(params["sas"] as? String, GoldenVector.sas)
-            _ = hostConfirmedFlag.incrementAndGet()
+            if hostConfirmedFlag.incrementAndGet() == 1 {
+                // The host committed the session but the confirmation reply was lost.
+                throw URLError(.networkConnectionLost)
+            }
 
             let reply = try Envelope.sealReply(
                 writeKey: golden.toClientKey,
@@ -356,8 +359,14 @@ final class RelayClientConnectorTests: XCTestCase {
         )
 
         // 2. Confirm pairing via binary 0xc1 transport
-        try await connector.confirmPairing()
-        XCTAssertEqual(hostConfirmedFlag.current, 1)
+        do {
+            try await connector.confirmPairing(nonce: .random())
+            XCTFail("Expected the first confirmation reply to be lost")
+        } catch {
+            XCTAssertEqual(hostConfirmedFlag.current, 1)
+        }
+        try await connector.confirmPairing(nonce: .random())
+        XCTAssertEqual(hostConfirmedFlag.current, 2)
         let pairedState = await connector.connectionState()
         XCTAssertEqual(pairedState, .paired(deviceId: GoldenVector.deviceId))
 
@@ -1057,8 +1066,21 @@ final class RelayClientConnectorTests: XCTestCase {
         XCTAssertThrowsError(
             try RelayPairingLink.parse("cobyte-relay://pair?endpoint=https://relay.cobyte.test")
         ) { error in
-            XCTAssertEqual(error as? RelayPairingLinkError, .missingRouteToken)
+            XCTAssertEqual(error as? RelayPairingLinkError, .incompleteInvite)
         }
+
+        // Direct/Cloud URL pairing links without a routeToken are valid.
+        let directCloudLink =
+            "https://t3.didyou.eat/#code=\(GoldenVector.invite.code)"
+            + "&hostKey=\(GoldenVector.invite.hostKey)"
+            + "&signingKey=\(GoldenVector.invite.signingKey)"
+            + "&expiresAt=\(GoldenVector.invite.expiresAt)"
+        let parsedDirectCloud = try RelayPairingLink.parse(directCloudLink)
+        XCTAssertEqual(parsedDirectCloud.endpointURL.absoluteString, "https://t3.didyou.eat")
+        XCTAssertEqual(parsedDirectCloud.routeToken, "")
+        let directHeaders = parsedDirectCloud.makeConfiguration().authorizationHeaders(contentType: "application/json")
+        XCTAssertNil(directHeaders["Authorization"])
+        XCTAssertNil(directHeaders["X-CoByte-Route"])
 
         // Verify RFC 4648 unpadded Base32 test vector and PairResult SAS helpers.
         XCTAssertEqual(KeyDerivation.formatSASBase32(from: Data("foob".utf8)), "MZXW6YQ")

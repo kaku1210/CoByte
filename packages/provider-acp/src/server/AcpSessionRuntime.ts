@@ -1259,7 +1259,10 @@ export class AcpSessionRuntime extends Context.Service<
         readonly resendCurrentValue?: boolean;
       },
     ) => Effect.Effect<EffectAcpSchema.SetSessionConfigOptionResponse, EffectAcpErrors.AcpError>;
-    readonly setModel: (model: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+    readonly setModel: (
+      model: string,
+      options?: { readonly resendCurrentValue?: boolean },
+    ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
     readonly request: (
       method: string,
       payload: unknown,
@@ -3274,9 +3277,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         }),
       ),
     setConfigOption,
-    setModel: (model) =>
+    setModel: (model, options) =>
       getStartedState.pipe(
-        Effect.flatMap((started) => setConfigOption(started.modelConfigId ?? "model", model)),
+        Effect.flatMap((started) =>
+          setConfigOption(started.modelConfigId ?? "model", model, options),
+        ),
         Effect.asVoid,
       ),
 

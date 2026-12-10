@@ -95,6 +95,9 @@ const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
     download: Effect.die("unexpected download"),
     install: Effect.die("unexpected install"),
     installPrepared: () => Effect.die("unexpected installPrepared"),
+    getInternalDeviceRegistration: Effect.die("unexpected getInternalDeviceRegistration"),
+    registerInternalDevice: () => Effect.die("unexpected registerInternalDevice"),
+    clearInternalDeviceRegistration: () => Effect.die("unexpected clearInternalDeviceRegistration"),
   } satisfies DesktopUpdates.DesktopUpdates["Service"]);
 
 const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>

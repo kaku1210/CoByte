@@ -8,6 +8,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@cobyte/shared/HostProcess";
 import { SpawnExecutableResolution } from "@cobyte/shared/shell";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   ClaudeExecutableFileCheck,
@@ -16,6 +18,7 @@ import {
   claudeProgramWasReplaced,
   inspectClaudeExecutableResolution,
   isWindowsClaudeMissingNativeStub,
+  isWindowsClaudeMissingNativeStubAsync,
   resolveClaudeCliExecutablePath,
   resolveClaudeSdkExecutablePath,
 } from "./ClaudeExecutable.ts";
@@ -222,8 +225,115 @@ describe("resolveClaudeSdkExecutablePath", () => {
         expect(isWindowsClaudeMissingNativeStub(emptyPath)).toBe(true);
         expect(isWindowsClaudeMissingNativeStub(pePath)).toBe(false);
         expect(isWindowsClaudeMissingNativeStub(cmdPath)).toBe(false);
+
+        expect(yield* Effect.promise(() => isWindowsClaudeMissingNativeStubAsync(stubPath))).toBe(
+          true,
+        );
+        expect(yield* Effect.promise(() => isWindowsClaudeMissingNativeStubAsync(emptyPath))).toBe(
+          true,
+        );
+        expect(yield* Effect.promise(() => isWindowsClaudeMissingNativeStubAsync(pePath))).toBe(
+          false,
+        );
+        expect(yield* Effect.promise(() => isWindowsClaudeMissingNativeStubAsync(cmdPath))).toBe(
+          false,
+        );
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "caches Windows executable resolution across back-to-back calls until TTL expires",
+    () =>
+      Effect.gen(function* () {
+        let resolveCalls = 0;
+        let fileCheckCalls = 0;
+        let stubCheckCalls = 0;
+        const env = { PATH: NPM_DIR };
+        const resolveExecutable = async () => {
+          resolveCalls += 1;
+          return NPM_SHIM;
+        };
+        const fileCheck = async (filePath: string) => {
+          fileCheckCalls += 1;
+          return filePath === NPM_PACKAGE_EXE;
+        };
+        const stubCheck = async () => {
+          stubCheckCalls += 1;
+          return false;
+        };
+        const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(SpawnExecutableResolution, resolveExecutable),
+            Effect.provideService(ClaudeExecutableFileCheck, fileCheck),
+            Effect.provideService(ClaudeMissingNativeStubCheck, stubCheck),
+          );
+
+        const first = yield* inspectClaudeExecutableResolution("claude", env).pipe(provide);
+        const second = yield* inspectClaudeExecutableResolution("claude", env).pipe(provide);
+        expect(first.sdkExecutablePath).toBe(NPM_PACKAGE_EXE);
+        expect(second).toEqual(first);
+        expect(resolveCalls).toBe(1);
+        expect(fileCheckCalls).toBe(1);
+        expect(stubCheckCalls).toBe(1);
+
+        yield* TestClock.adjust("31 seconds");
+        const third = yield* inspectClaudeExecutableResolution("claude", env).pipe(provide);
+        expect(third).toEqual(first);
+        expect(resolveCalls).toBe(2);
+        expect(fileCheckCalls).toBe(2);
+        expect(stubCheckCalls).toBe(2);
+      }),
+  );
+
+  it.effect(
+    "deduplicates concurrent Windows resolutions and recovers if leader is interrupted",
+    () =>
+      Effect.gen(function* () {
+        let resolveCalls = 0;
+        let markStarted: (() => void) | undefined;
+        const started = new Promise<void>((resolve) => {
+          markStarted = resolve;
+        });
+        let releaseFirst: (() => void) | undefined;
+        const env = { PATH: NPM_DIR };
+        const resolveExecutable = async () => {
+          resolveCalls += 1;
+          if (resolveCalls === 1) {
+            markStarted?.();
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+          return NPM_SHIM;
+        };
+        const fileCheck = async (filePath: string) => filePath === NPM_PACKAGE_EXE;
+        const stubCheck = async () => false;
+        const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(SpawnExecutableResolution, resolveExecutable),
+            Effect.provideService(ClaudeExecutableFileCheck, fileCheck),
+            Effect.provideService(ClaudeMissingNativeStubCheck, stubCheck),
+          );
+
+        const leader = yield* Effect.forkChild(
+          inspectClaudeExecutableResolution("claude", env).pipe(provide),
+        );
+        yield* Effect.promise(() => started);
+        const follower = yield* Effect.forkChild(
+          inspectClaudeExecutableResolution("claude", env).pipe(provide),
+        );
+        yield* Effect.yieldNow;
+        expect(resolveCalls).toBe(1);
+
+        yield* Fiber.interrupt(leader);
+        releaseFirst?.();
+        const followerResult = yield* Fiber.join(follower);
+        expect(followerResult.sdkExecutablePath).toBe(NPM_PACKAGE_EXE);
+        expect(resolveCalls).toBe(2);
+      }),
   );
 });
 

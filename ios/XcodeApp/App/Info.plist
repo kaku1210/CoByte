@@ -12,12 +12,31 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>eat.didyou.cobyte.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>cobyte</string>
+				<string>cobyte-relay</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CoByteKeychainAccessGroup</key>
@@ -35,6 +54,16 @@
 	<string>CoByte uses the camera to scan pairing QR codes from your CoByte desktop host.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CoByte uses the local network to connect directly to your paired CoByte desktop host on the same Wi-Fi.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>CoByte uses the microphone for hands-free voice dictation into the prompt composer.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>CoByte accesses your selected photos so you can attach screenshots and images to agent conversations.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>CoByte uses speech recognition to transcribe your voice prompts into text.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

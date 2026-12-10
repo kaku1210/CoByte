@@ -2728,6 +2728,71 @@ export class InvalidDesktopUpdateFeedUrlError extends Schema.TaggedError<Invalid
   }
 }
 
+export class MissingDesktopUpdatePublishConfigError extends Schema.TaggedError<MissingDesktopUpdatePublishConfigError>()(
+  "MissingDesktopUpdatePublishConfigError",
+  {
+    channel: DesktopBuildChannelSchema,
+    version: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Cannot generate resources/app-update.yml for non-preview ${this.channel} build (${this.version}): ${this.reason}`;
+  }
+}
+
+export class DatabaseMigrationHeadResolutionError extends Schema.TaggedError<DatabaseMigrationHeadResolutionError>()(
+  "DatabaseMigrationHeadResolutionError",
+  {
+    migrationsPath: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Could not determine head SQLite migration ID from ${this.migrationsPath}: ${this.reason}`;
+  }
+}
+
+export function parseHeadDatabaseMigrationFromSource(source: string): number | undefined {
+  const entriesMatch = /const\s+migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as\s+const/.exec(source);
+  if (!entriesMatch?.[1]) {
+    return undefined;
+  }
+  let maxId = 0;
+  for (const match of entriesMatch[1].matchAll(/\[\s*(\d+)\s*,\s*"[^"]+"\s*,/g)) {
+    const id = Number.parseInt(match[1] ?? "", 10);
+    if (Number.isInteger(id) && id > maxId) {
+      maxId = id;
+    }
+  }
+  return maxId > 0 ? maxId : undefined;
+}
+
+export const resolveHeadDatabaseMigration = Effect.fn("resolveHeadDatabaseMigration")(function* (
+  repoRoot: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const migrationsPath = path.join(repoRoot, "apps/server/src/persistence/Migrations.ts");
+  const source = yield* fs.readFileString(migrationsPath).pipe(
+    Effect.mapError(
+      (cause) =>
+        new DatabaseMigrationHeadResolutionError({
+          migrationsPath,
+          reason: String(cause),
+        }),
+    ),
+  );
+  const head = parseHeadDatabaseMigrationFromSource(source);
+  if (head === undefined) {
+    return yield* new DatabaseMigrationHeadResolutionError({
+      migrationsPath,
+      reason: "no positive integer migration IDs found in migrationEntries.",
+    });
+  }
+  return head;
+});
+
 function parseValidatedHttpsUpdateUrl(
   envVar: string,
   rawValue: string | undefined,
@@ -2759,6 +2824,27 @@ function parseValidatedHttpsUpdateUrl(
   return Effect.succeed(url);
 }
 
+const UPDATE_REPOSITORY_SLUG_PATTERN = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
+
+function parseUpdateRepositorySlug(
+  raw: string | undefined,
+): { readonly owner: string; readonly repo: string } | undefined {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return undefined;
+  const match = UPDATE_REPOSITORY_SLUG_PATTERN.exec(trimmed);
+  if (
+    !match?.[1] ||
+    !match[2] ||
+    match[1] === "." ||
+    match[1] === ".." ||
+    match[2] === "." ||
+    match[2] === ".."
+  ) {
+    return undefined;
+  }
+  return { owner: match[1], repo: match[2] };
+}
+
 function resolveUpdateRepositorySlug(
   env: {
     readonly updateRepository: Option.Option<string>;
@@ -2772,11 +2858,7 @@ function resolveUpdateRepositorySlug(
     defaultRepository?.trim() ||
     ""
   ).trim();
-  if (!rawRepo) return undefined;
-
-  const [owner, repo, ...rest] = rawRepo.split("/");
-  if (!owner || !repo || rest.length > 0) return undefined;
-  return { owner, repo };
+  return parseUpdateRepositorySlug(rawRepo);
 }
 
 export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
@@ -2799,6 +2881,81 @@ export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig"
   };
 });
 
+function deriveInternalBaseUrlFromFeedUrl(feedUrl: URL): string {
+  if (feedUrl.pathname.toLowerCase().endsWith(".json")) {
+    return new URL(".", feedUrl).href;
+  }
+  return feedUrl.href;
+}
+
+const resolveInternalUpdateUrls = Effect.fn("resolveInternalUpdateUrls")(function* () {
+  const env = yield* Config.all({
+    internalUpdateUrl: Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_URL").pipe(Config.option),
+    internalReleaseUrl: Config.String("COBYTE_INTERNAL_RELEASE_URL").pipe(Config.option),
+    internalUpdateFeedUrl: Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL").pipe(
+      Config.option,
+    ),
+  });
+  const explicitInternalBase = yield* parseValidatedHttpsUpdateUrl(
+    "COBYTE_DESKTOP_INTERNAL_UPDATE_URL",
+    Option.getOrUndefined(env.internalUpdateUrl),
+    { allowSearch: false },
+  );
+  const unifiedInternalBase = yield* parseValidatedHttpsUpdateUrl(
+    "COBYTE_INTERNAL_RELEASE_URL",
+    Option.getOrUndefined(env.internalReleaseUrl),
+    { allowSearch: false },
+  );
+  const explicitInternalFeed = yield* parseValidatedHttpsUpdateUrl(
+    "COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL",
+    Option.getOrUndefined(env.internalUpdateFeedUrl),
+    { allowSearch: false },
+  );
+  const baseUrl = explicitInternalBase ?? unifiedInternalBase;
+  const effectiveBaseUrl =
+    baseUrl !== undefined
+      ? baseUrl.href
+      : explicitInternalFeed !== undefined
+        ? deriveInternalBaseUrlFromFeedUrl(explicitInternalFeed)
+        : undefined;
+  const internalUpdateFeedUrl =
+    explicitInternalFeed !== undefined
+      ? explicitInternalFeed.href
+      : baseUrl !== undefined
+        ? baseUrl.pathname.toLowerCase().endsWith(".json")
+          ? baseUrl.href
+          : `${baseUrl.href.replace(/\/+$/, "")}/internal.json`
+        : undefined;
+  return {
+    baseUrl: effectiveBaseUrl,
+    feedUrl: internalUpdateFeedUrl,
+  };
+});
+
+export const resolveDesktopPublishConfig = Effect.fn("resolveDesktopPublishConfig")(function* (
+  updateChannel: "latest" | "beta" | "internal",
+  defaultRepository?: string,
+) {
+  if (updateChannel === "internal") {
+    const internalUrls = yield* resolveInternalUpdateUrls();
+    return internalUrls.baseUrl === undefined
+      ? undefined
+      : { provider: "generic", url: internalUrls.baseUrl, channel: updateChannel };
+  }
+  return yield* resolveGitHubPublishConfig(updateChannel, defaultRepository);
+});
+
+export function resolveDefaultUpdateRepository(
+  version: string,
+  repository: string | undefined,
+): string | undefined {
+  if (isDesktopPreviewVersion(version)) {
+    return undefined;
+  }
+  const trimmed = repository?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export const resolveAppUpdateFeedUrls = Effect.fn("resolveAppUpdateFeedUrls")(function* (
   defaultRepository?: string,
   isPreview = false,
@@ -2807,16 +2964,13 @@ export const resolveAppUpdateFeedUrls = Effect.fn("resolveAppUpdateFeedUrls")(fu
     return {
       betaUpdateFeedUrl: undefined as string | undefined,
       internalUpdateFeedUrl: undefined as string | undefined,
+      stableUpdateRepository: undefined as string | undefined,
     };
   }
   const env = yield* Config.all({
     updateRepository: Config.String("COBYTE_DESKTOP_UPDATE_REPOSITORY").pipe(Config.option),
     githubRepository: Config.String("GITHUB_REPOSITORY").pipe(Config.option),
     betaUpdateUrl: Config.String("COBYTE_DESKTOP_BETA_UPDATE_URL").pipe(Config.option),
-    internalUpdateUrl: Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_URL").pipe(Config.option),
-    internalUpdateFeedUrl: Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL").pipe(
-      Config.option,
-    ),
   });
   const explicitBeta = yield* parseValidatedHttpsUpdateUrl(
     "COBYTE_DESKTOP_BETA_UPDATE_URL",
@@ -2824,6 +2978,7 @@ export const resolveAppUpdateFeedUrls = Effect.fn("resolveAppUpdateFeedUrls")(fu
     { allowSearch: true },
   );
   const slug = resolveUpdateRepositorySlug(env, defaultRepository);
+  const stableUpdateRepository = slug !== undefined ? `${slug.owner}/${slug.repo}` : undefined;
   const betaUpdateFeedUrl =
     explicitBeta !== undefined
       ? explicitBeta.pathname.toLowerCase().endsWith(".json")
@@ -2833,27 +2988,66 @@ export const resolveAppUpdateFeedUrls = Effect.fn("resolveAppUpdateFeedUrls")(fu
         ? `https://github.com/${slug.owner}/${slug.repo}/releases/download/update-feed/beta.json`
         : undefined;
 
-  const explicitInternalFeed = yield* parseValidatedHttpsUpdateUrl(
-    "COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL",
-    Option.getOrUndefined(env.internalUpdateFeedUrl),
-    { allowSearch: false },
-  );
-  const internalBase = yield* parseValidatedHttpsUpdateUrl(
-    "COBYTE_DESKTOP_INTERNAL_UPDATE_URL",
-    Option.getOrUndefined(env.internalUpdateUrl),
-    { allowSearch: false },
-  );
-  const internalUpdateFeedUrl =
-    explicitInternalFeed !== undefined
-      ? explicitInternalFeed.href
-      : internalBase !== undefined
-        ? internalBase.pathname.toLowerCase().endsWith(".json")
-          ? internalBase.href
-          : `${internalBase.href.replace(/\/+$/, "")}/internal.json`
-        : undefined;
+  const internalUrls = yield* resolveInternalUpdateUrls();
 
-  return { betaUpdateFeedUrl, internalUpdateFeedUrl };
+  return {
+    betaUpdateFeedUrl,
+    internalUpdateFeedUrl: internalUrls.feedUrl,
+    stableUpdateRepository,
+  };
 });
+
+export const preflightDesktopUpdatePublishConfig = Effect.fn("preflightDesktopUpdatePublishConfig")(
+  function* (input: {
+    readonly channel: DesktopBuildChannel;
+    readonly version: string;
+    readonly defaultRepository?: string;
+    readonly mockUpdates?: boolean;
+  }) {
+    if (isDesktopPreviewVersion(input.version)) {
+      return {
+        publishConfig: undefined,
+        feedUrls: {
+          betaUpdateFeedUrl: undefined as string | undefined,
+          internalUpdateFeedUrl: undefined as string | undefined,
+          stableUpdateRepository: undefined as string | undefined,
+        },
+      };
+    }
+
+    const updateChannel = desktopUpdaterChannel(input.channel);
+    const publishConfig = yield* resolveDesktopPublishConfig(
+      updateChannel,
+      input.defaultRepository,
+    );
+    const feedUrls = yield* resolveAppUpdateFeedUrls(input.defaultRepository, false);
+
+    if (!publishConfig) {
+      return yield* new MissingDesktopUpdatePublishConfigError({
+        channel: input.channel,
+        version: input.version,
+        reason:
+          updateChannel === "internal"
+            ? "Configure COBYTE_INTERNAL_RELEASE_URL (or COBYTE_DESKTOP_INTERNAL_UPDATE_URL / COBYTE_DESKTOP_INTERNAL_UPDATE_FEED_URL)."
+            : "Configure COBYTE_DESKTOP_UPDATE_REPOSITORY, GITHUB_REPOSITORY, or a git GitHub origin remote.",
+      });
+    }
+
+    if (feedUrls.stableUpdateRepository === undefined) {
+      return yield* new MissingDesktopUpdatePublishConfigError({
+        channel: input.channel,
+        version: input.version,
+        reason:
+          "Configure a valid owner/repo stableUpdateRepository via COBYTE_DESKTOP_UPDATE_REPOSITORY, GITHUB_REPOSITORY, or a git GitHub origin remote so users can switch back to Stable.",
+      });
+    }
+
+    return {
+      publishConfig,
+      feedUrls,
+    };
+  },
+);
 
 export function resolveDesktopUpdateChannel(version: string): "latest" | "nightly" {
   return /-nightly\.\d{8}\.\d+$/.test(version) ? "nightly" : "latest";
@@ -2866,7 +3060,7 @@ function resolveBuildChannel(version: string): DesktopBuildChannel {
 }
 
 export function isDesktopPreviewVersion(version: string): boolean {
-  return /-pr\./.test(version) || /-preview\.\d{8}\.\d+$/.test(version);
+  return /-pr\./.test(version) || /-preview\./.test(version);
 }
 
 export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
@@ -2968,34 +3162,24 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = desktopUpdaterChannel(channel);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
-    const publishConfig =
-      updateChannel === "internal"
-        ? yield* Config.String("COBYTE_DESKTOP_INTERNAL_UPDATE_URL").pipe(
-            Config.option,
-            Effect.flatMap((value) =>
-              parseValidatedHttpsUpdateUrl(
-                "COBYTE_DESKTOP_INTERNAL_UPDATE_URL",
-                Option.getOrUndefined(value),
-                { allowSearch: false },
-              ),
-            ),
-            Effect.map((url) =>
-              url === undefined
-                ? undefined
-                : { provider: "generic", url: url.href, channel: updateChannel },
-            ),
-          )
-        : yield* resolveGitHubPublishConfig(updateChannel, updateRepository);
-    if (publishConfig) {
-      buildConfig.publish = [publishConfig];
-    } else if (mockUpdates && updateChannel !== "internal") {
+  if (isDesktopPreviewVersion(version)) {
+    if (mockUpdates) {
       buildConfig.publish = [
         {
           provider: "generic",
           url: resolveMockUpdateServerUrl(mockUpdateServerPort),
         },
       ];
+    }
+  } else {
+    const { publishConfig } = yield* preflightDesktopUpdatePublishConfig({
+      channel,
+      version,
+      ...(updateRepository !== undefined ? { defaultRepository: updateRepository } : {}),
+      mockUpdates,
+    });
+    if (publishConfig) {
+      buildConfig.publish = [publishConfig];
     }
   }
 
@@ -4028,6 +4212,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     sourceBranch = event.repository.default_branch;
   }
   const preview = isDesktopPreviewVersion(appVersion);
+  const databaseMigration = yield* resolveHeadDatabaseMigration(repoRoot);
   const buildInfo = {
     artifactVersion: appVersion,
     upstreamVersion: serverPackageJson.version,
@@ -4037,6 +4222,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     sourceDirty: Boolean(dirty?.stdout.trim()),
     builtAt: buildTimestamp,
     buildTimestamp,
+    databaseMigration,
     channel,
     channelVisibility: channel === "internal" || preview ? "protected" : "public",
     isReleaseBuild: !preview && (sourceBranch === "main" || releaseWorkflow),
@@ -4044,6 +4230,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.platform === "win" ? "win32" : options.platform === "mac" ? "darwin" : "linux",
     arch: options.arch,
   } satisfies DesktopBuildInfo;
+  const defaultUpdateRepository = resolveDefaultUpdateRepository(appVersion, buildInfo.repository);
+  const { feedUrls: appUpdateFeedUrls } = yield* preflightDesktopUpdatePublishConfig({
+    channel,
+    version: appVersion,
+    ...(defaultUpdateRepository !== undefined
+      ? { defaultRepository: defaultUpdateRepository }
+      : {}),
+    mockUpdates: options.mockUpdates,
+  });
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({
     prefix: `cobyte-desktop-${options.platform}-stage-`,
@@ -4309,8 +4504,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
-      // Only main builds are released; development builds must not update themselves to one.
-      buildInfo.sourceBranch === "main" ? buildInfo.repository || undefined : undefined,
+      defaultUpdateRepository,
       channel,
     ),
     dependencies: stageDependencies,
@@ -4382,12 +4576,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  const defaultUpdateRepository =
-    buildInfo.sourceBranch === "main" ? buildInfo.repository || undefined : undefined;
-  const appUpdateFeedUrls = yield* resolveAppUpdateFeedUrls(
-    defaultUpdateRepository,
-    isDesktopPreviewVersion(appVersion),
-  );
   // electron-builder treats empty signing variables as enabled; scrub them before spawning.
   const buildEnv: NodeJS.ProcessEnv = {
     ...process.env,
@@ -4395,11 +4583,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   buildEnv.npm_config_user_agent = resolvePackageManagerUserAgent(rootPackageJson.packageManager);
   delete buildEnv.COBYTE_APP_UPDATE_BETA_FEED_URL;
   delete buildEnv.COBYTE_APP_UPDATE_INTERNAL_FEED_URL;
+  delete buildEnv.COBYTE_APP_UPDATE_STABLE_REPOSITORY;
   if (appUpdateFeedUrls.betaUpdateFeedUrl !== undefined) {
     buildEnv.COBYTE_APP_UPDATE_BETA_FEED_URL = appUpdateFeedUrls.betaUpdateFeedUrl;
   }
   if (appUpdateFeedUrls.internalUpdateFeedUrl !== undefined) {
     buildEnv.COBYTE_APP_UPDATE_INTERNAL_FEED_URL = appUpdateFeedUrls.internalUpdateFeedUrl;
+  }
+  if (appUpdateFeedUrls.stableUpdateRepository !== undefined) {
+    buildEnv.COBYTE_APP_UPDATE_STABLE_REPOSITORY = appUpdateFeedUrls.stableUpdateRepository;
   }
   for (const [key, value] of Object.entries(buildEnv)) {
     if (value === "") {
@@ -4564,6 +4756,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
+  if (buildInfo.databaseMigration !== undefined) {
+    yield* injectDatabaseMigrationIntoUpdateManifests(
+      options.outputDir,
+      buildInfo.databaseMigration,
+    );
+  }
+
   if (options.channel !== undefined) {
     const metadata = yield* encodeJsonString(buildInfo);
     yield* fs.writeFileString(
@@ -4677,6 +4876,64 @@ export const writeLocalPackageInfo = Effect.fn("writeLocalPackageInfo")(function
     buildInfo,
   });
   yield* fs.writeFileString(path.join(outputDir, LOCAL_PACKAGE_INFO_FILE), `${info}\n`);
+});
+
+const ELECTRON_BUILDER_UPDATE_MANIFEST_PATTERN =
+  /^(?:latest|beta|internal|nightly)(?:-[a-z0-9-]+)?\.yml$/iu;
+
+/**
+ * Inserts or updates the top-level `databaseMigration` integer field in an electron-builder YAML
+ * update manifest while preserving existing fields and line endings.
+ */
+export function injectDatabaseMigrationIntoUpdateManifestYaml(
+  rawYaml: string,
+  databaseMigration: number,
+): string {
+  if (!Number.isInteger(databaseMigration) || databaseMigration < 0) {
+    throw new Error(
+      `Invalid databaseMigration value (${String(databaseMigration)}): expected a non-negative integer.`,
+    );
+  }
+  const eol = rawYaml.includes("\r\n") ? "\r\n" : "\n";
+  const lines = rawYaml.split(/\r?\n/);
+  while (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  const filtered = lines.filter((line) => !/^databaseMigration:\s*/.test(line));
+  const releaseDateIndex = filtered.findIndex((line) => /^releaseDate:\s*/.test(line));
+  const entry = `databaseMigration: ${databaseMigration}`;
+  if (releaseDateIndex >= 0) {
+    filtered.splice(releaseDateIndex, 0, entry);
+  } else {
+    filtered.push(entry);
+  }
+  return `${filtered.join(eol)}${eol}`;
+}
+
+/**
+ * Stamps `databaseMigration` onto every electron-builder channel YAML manifest in `outputDir`
+ * (`latest*.yml`, `beta*.yml`, `internal*.yml`, `nightly*.yml`), skipping debug YAML files.
+ */
+export const injectDatabaseMigrationIntoUpdateManifests = Effect.fn(
+  "injectDatabaseMigrationIntoUpdateManifests",
+)(function* (outputDir: string, databaseMigration: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entries = yield* fs.readDirectory(outputDir);
+  const updatedFiles: string[] = [];
+
+  for (const entry of entries.toSorted()) {
+    if (!ELECTRON_BUILDER_UPDATE_MANIFEST_PATTERN.test(entry)) continue;
+    const manifestPath = path.join(outputDir, entry);
+    const stat = yield* fs.stat(manifestPath).pipe(Effect.orElseSucceed(() => null));
+    if (!stat || stat.type !== "File") continue;
+    const raw = yield* fs.readFileString(manifestPath);
+    const updated = injectDatabaseMigrationIntoUpdateManifestYaml(raw, databaseMigration);
+    yield* fs.writeFileString(manifestPath, updated);
+    updatedFiles.push(manifestPath);
+  }
+
+  return updatedFiles;
 });
 
 export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(function* (

@@ -12,27 +12,83 @@ const electronSafeStorageErrorFields = {
 };
 
 const internalTokenPrefix = "safeStorage:v1:";
+const internalPlaintextTokenPattern = /^[A-Za-z0-9._~+/-]+=*$/;
 export const InternalDeviceTokenCiphertext = Schema.String.check(
   Schema.isPattern(/^safeStorage:v1:[A-Za-z0-9+/]+={0,2}$/),
 ).pipe(Schema.brand("InternalDeviceTokenCiphertext"));
 export type InternalDeviceTokenCiphertext = typeof InternalDeviceTokenCiphertext.Type;
 
+const decodeInternalDeviceTokenCiphertextSync = Schema.decodeSync(InternalDeviceTokenCiphertext);
+
+/** Reject blank or non-bearer tokens before encryption or header emission. */
+export function validatePlaintextInternalDeviceToken(plaintext: string): string {
+  const trimmed = plaintext.trim();
+  if (trimmed.length === 0 || !internalPlaintextTokenPattern.test(trimmed)) {
+    throw new Error("Internal device token is empty or contains unsupported characters.");
+  }
+  return trimmed;
+}
+
+export function encodeInternalDeviceTokenCiphertext(
+  encrypted: Uint8Array,
+): InternalDeviceTokenCiphertext {
+  return decodeInternalDeviceTokenCiphertextSync(
+    `${internalTokenPrefix}${Buffer.from(encrypted).toString("base64")}`,
+  );
+}
+
+export function decodeInternalDeviceTokenPayload(
+  ciphertext: InternalDeviceTokenCiphertext,
+): Buffer {
+  return Buffer.from(ciphertext.slice(internalTokenPrefix.length), "base64");
+}
+
+/** Rejects unprotected Linux basic_text storage so device tokens never land on disk in plaintext. */
+export function isInternalTokenEncryptionAvailable(
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
+): boolean {
+  try {
+    if (!Electron.safeStorage.isEncryptionAvailable()) {
+      return false;
+    }
+    if (
+      platform === "linux" &&
+      Electron.safeStorage.getSelectedStorageBackend?.() === "basic_text"
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Encrypts an Internal relay bearer token with OS keychain storage; never falls back to plaintext. */
+export function encryptInternalDeviceToken(
+  plaintext: string,
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
+): InternalDeviceTokenCiphertext {
+  const validated = validatePlaintextInternalDeviceToken(plaintext);
+  if (!isInternalTokenEncryptionAvailable(platform)) {
+    throw new Error(
+      "OS keychain encryption is unavailable on this machine; cannot store Internal device credentials safely.",
+    );
+  }
+  const encrypted = Electron.safeStorage.encryptString(validated);
+  return encodeInternalDeviceTokenCiphertext(encrypted);
+}
+
 /** A failed keychain lookup or an unprotected Linux backend requires device registration. */
 export function decryptInternalDeviceToken(
   ciphertext: InternalDeviceTokenCiphertext,
-  platform: NodeJS.Platform,
+  platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
 ): string | undefined {
   try {
-    if (
-      !Electron.safeStorage.isEncryptionAvailable() ||
-      (platform === "linux" && Electron.safeStorage.getSelectedStorageBackend() === "basic_text")
-    ) {
+    if (!isInternalTokenEncryptionAvailable(platform)) {
       return undefined;
     }
-    const value = Electron.safeStorage.decryptString(
-      Buffer.from(ciphertext.slice(internalTokenPrefix.length), "base64"),
-    );
-    if (/^[A-Za-z0-9._~+/-]+=*$/.test(value)) return value;
+    const value = Electron.safeStorage.decryptString(decodeInternalDeviceTokenPayload(ciphertext));
+    if (internalPlaintextTokenPattern.test(value)) return value;
   } catch {
     // Report the same registration error for unreadable ciphertext without including its contents.
   }
