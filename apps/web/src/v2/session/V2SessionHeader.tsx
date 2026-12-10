@@ -49,7 +49,7 @@ export function V2SessionHeader({
           </button>
         ) : null}
 
-        {thread.isSideChat && thread.parentTitle ? (
+        {thread.parentTitle ? (
           <span className="v2-header-breadcrumb">{thread.parentTitle} /</span>
         ) : null}
 

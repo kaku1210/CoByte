@@ -30,6 +30,8 @@ export interface V2ShowcaseThread {
   readonly dirtyAdded: number;
   readonly dirtyRemoved: number;
   readonly prNumber?: number;
+  readonly parentId?: string;
+  readonly childKind?: "side-chat" | "subtask" | "subagent";
   readonly isSideChat?: boolean;
   readonly parentTitle?: string;
   readonly isDraft?: boolean;
@@ -192,6 +194,8 @@ export const V2_SHOWCASE_THREADS: ReadonlyArray<V2ShowcaseThread> = [
   {
     id: "demo-side-chat",
     projectId: "proj-cobyte",
+    parentId: "demo-optical-engine",
+    childKind: "side-chat",
     title: "Side Chat · 对比黑曜极光与星云流体透光率",
     status: "thinking",
     branch: "feat/web-ui-v2-reboot",
@@ -211,6 +215,39 @@ export const V2_SHOWCASE_THREADS: ReadonlyArray<V2ShowcaseThread> = [
         id: "s2",
         kind: "assistant",
         text: "默认深色锁定为 **黑曜极光琉璃**（纸面 `92%` 不透明度），长时间看代码几乎零干扰；**星云流体半透** 作为可选展示向材质，让喜欢氛围透光的用户自由切换。",
+      },
+    ],
+  },
+  {
+    id: "demo-wco-subagent",
+    projectId: "proj-cobyte",
+    parentId: "demo-optical-engine",
+    childKind: "subagent",
+    title: "子任务 · 审计 Windows WCO 与安全区",
+    status: "running",
+    branch: "feat/web-ui-v2-reboot",
+    worktree: true,
+    dirtyFiles: 0,
+    dirtyAdded: 0,
+    dirtyRemoved: 0,
+    parentTitle: "Web UI V2 · 光学材质与无框对话纸面",
+    items: [
+      {
+        id: "sa1",
+        kind: "user",
+        text: "检查 Windows 138px 窗口控制按钮避让区与顶栏拖拽区域是否冲突。",
+      },
+      {
+        id: "sa2",
+        kind: "edit-file",
+        filePath: "E:/CoByte/apps/web/src/v2/styles/v2.css",
+        added: 0,
+        removed: 0,
+      },
+      {
+        id: "sa3",
+        kind: "assistant",
+        text: "已确认 `html.electron-windows` 下 `--v2-wco-right: 138px` 生效，且顶栏交互按钮已标注 `.v2-no-drag`。",
       },
     ],
   },

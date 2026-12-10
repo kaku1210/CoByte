@@ -53,6 +53,7 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
   const [taskExpanded, setTaskExpanded] = useState(false);
 
   const selectedModel = PINNED_MODELS.find((m) => m.id === selectedModelId) ?? PINNED_MODELS[0];
+  const effortLabel = effort === "med" ? gt("Medium") : effort === "high" ? gt("High") : gt("Max");
   const nonDefaultSuffix = mode === "plan" ? `· ${gt("Plan")}` : null;
   const canSend = draftText.trim().length > 0;
   const queuedCount = thread.queuedPrompts?.length ?? 0;
@@ -235,6 +236,9 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
                 onClick={() => setOpenPopover((cur) => (cur === "model" ? null : "model"))}
               >
                 <span>{selectedModel.name}</span>
+                <span className="v2-model-effort" data-effort={effort}>
+                  {effortLabel}
+                </span>
                 {nonDefaultSuffix ? (
                   <span className="v2-model-suffix">{nonDefaultSuffix}</span>
                 ) : null}

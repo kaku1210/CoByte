@@ -28,7 +28,23 @@ function mapShellStatus(thread: EnvironmentThreadShell): V2ThreadDotStatus {
   return "idle";
 }
 
-function projectThreadToV2(thread: EnvironmentThreadShell): V2ShowcaseThread {
+function projectThreadToV2(
+  thread: EnvironmentThreadShell,
+  titleByScopedId: ReadonlyMap<string, string>,
+): V2ShowcaseThread {
+  const parentId = thread.lineage?.parentThreadId
+    ? `${thread.environmentId}:${thread.lineage.parentThreadId}`
+    : undefined;
+  const childKind: V2ShowcaseThread["childKind"] =
+    thread.lineage?.sideChat === true
+      ? "side-chat"
+      : thread.lineage?.relationshipToParent === "subagent"
+        ? "subagent"
+        : thread.lineage?.relationshipToParent === "subtask"
+          ? "subtask"
+          : undefined;
+  const parentTitle = parentId ? titleByScopedId.get(parentId) : undefined;
+
   return {
     id: `${thread.environmentId}:${thread.id}`,
     projectId: `${thread.environmentId}:${thread.sidebarProjectId ?? thread.projectId}`,
@@ -39,6 +55,9 @@ function projectThreadToV2(thread: EnvironmentThreadShell): V2ShowcaseThread {
     dirtyFiles: 0,
     dirtyAdded: 0,
     dirtyRemoved: 0,
+    ...(parentId ? { parentId } : {}),
+    ...(childKind ? { childKind } : {}),
+    ...(parentTitle ? { parentTitle } : {}),
     isSideChat: thread.lineage?.sideChat === true,
     isRunning: thread.runtime?.status === "running",
     items: [],
@@ -164,8 +183,16 @@ export function useV2WorkspaceData(
 
   const projects: ReadonlyArray<V2ShowcaseProject> =
     activeSource === "live" ? liveProjects.map(projectProjectToV2) : V2_SHOWCASE_PROJECTS;
+  const titleByScopedId = new Map(
+    liveThreads.map((thread) => [
+      `${thread.environmentId}:${thread.id}`,
+      thread.title || "Untitled session",
+    ]),
+  );
   const threads: ReadonlyArray<V2ShowcaseThread> =
-    activeSource === "live" ? liveThreads.map(projectThreadToV2) : V2_SHOWCASE_THREADS;
+    activeSource === "live"
+      ? liveThreads.map((thread) => projectThreadToV2(thread, titleByScopedId))
+      : V2_SHOWCASE_THREADS;
 
   const fallbackThread = threads[0] ?? V2_SHOWCASE_THREADS[0]!;
   const selectedThread =

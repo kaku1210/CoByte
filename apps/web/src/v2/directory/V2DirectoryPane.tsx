@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   Columns2Icon,
+  CornerDownRightIcon,
   FileDiffIcon,
   GitBranchIcon,
   Link2Icon,
@@ -57,6 +58,7 @@ export function V2DirectoryPane({
   const appearance = useV2Appearance();
   const [query, setQuery] = useState("");
   const [collapsedProjects, setCollapsedProjects] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedParents, setExpandedParents] = useState<ReadonlySet<string>>(() => new Set());
   const [materialMenuOpen, setMaterialMenuOpen] = useState(false);
 
   const materialOptions: ReadonlyArray<{
@@ -76,9 +78,42 @@ export function V2DirectoryPane({
   ];
 
   const trimmedQuery = query.trim().toLowerCase();
-  const filteredThreads = trimmedQuery
-    ? threads.filter((thread) => thread.title.toLowerCase().includes(trimmedQuery))
-    : threads;
+  const threadById = new Map(threads.map((thread) => [thread.id, thread]));
+  const childrenByParentId = new Map<string, V2ShowcaseThread[]>();
+
+  for (const thread of threads) {
+    if (thread.parentId && thread.parentId !== thread.id && threadById.has(thread.parentId)) {
+      const siblings = childrenByParentId.get(thread.parentId);
+      if (siblings) siblings.push(thread);
+      else childrenByParentId.set(thread.parentId, [thread]);
+    }
+  }
+
+  const selectedAncestors = new Set<string>();
+  {
+    let cursor = threadById.get(selectedThreadId)?.parentId;
+    while (cursor && !selectedAncestors.has(cursor)) {
+      selectedAncestors.add(cursor);
+      cursor = threadById.get(cursor)?.parentId;
+    }
+  }
+
+  const subtreeMatches = (threadId: string, seen = new Set<string>()): boolean => {
+    if (!trimmedQuery) return true;
+    if (seen.has(threadId)) return false;
+    seen.add(threadId);
+    const thread = threadById.get(threadId);
+    if (!thread) return false;
+    if (thread.title.toLowerCase().includes(trimmedQuery)) return true;
+    const kids = childrenByParentId.get(threadId) ?? [];
+    return kids.some((child) => subtreeMatches(child.id, seen));
+  };
+
+  const rootThreads = threads.filter(
+    (thread) =>
+      (!thread.parentId || thread.parentId === thread.id || !threadById.has(thread.parentId)) &&
+      subtreeMatches(thread.id),
+  );
 
   const toggleProject = (projectId: string) => {
     setCollapsedProjects((prev) => {
@@ -89,14 +124,23 @@ export function V2DirectoryPane({
     });
   };
 
+  const toggleParentExpanded = (parentId: string) => {
+    setExpandedParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) next.delete(parentId);
+      else next.add(parentId);
+      return next;
+    });
+  };
+
   const groups = projects
     .map((project) => ({
       project,
-      items: filteredThreads.filter((thread) => thread.projectId === project.id),
+      items: rootThreads.filter((thread) => thread.projectId === project.id),
     }))
     .filter((group) => group.items.length > 0 || !trimmedQuery);
 
-  const orphanThreads = filteredThreads.filter(
+  const orphanThreads = rootThreads.filter(
     (thread) => !projects.some((project) => project.id === thread.projectId),
   );
 
@@ -166,11 +210,18 @@ export function V2DirectoryPane({
 
               {!isCollapsed
                 ? items.map((thread) => (
-                    <DirectorySessionRow
+                    <DirectoryThreadTree
                       key={thread.id}
                       thread={thread}
-                      focused={thread.id === selectedThreadId}
-                      onSelect={() => onSelectThread(thread.id)}
+                      depth={0}
+                      selectedThreadId={selectedThreadId}
+                      childrenByParentId={childrenByParentId}
+                      expandedParents={expandedParents}
+                      selectedAncestors={selectedAncestors}
+                      hasSearchQuery={trimmedQuery.length > 0}
+                      subtreeMatches={subtreeMatches}
+                      onSelectThread={onSelectThread}
+                      onToggleExpand={toggleParentExpanded}
                     />
                   ))
                 : null}
@@ -181,11 +232,18 @@ export function V2DirectoryPane({
         {orphanThreads.length > 0 ? (
           <div className="v2-proj-group">
             {orphanThreads.map((thread) => (
-              <DirectorySessionRow
+              <DirectoryThreadTree
                 key={thread.id}
                 thread={thread}
-                focused={thread.id === selectedThreadId}
-                onSelect={() => onSelectThread(thread.id)}
+                depth={0}
+                selectedThreadId={selectedThreadId}
+                childrenByParentId={childrenByParentId}
+                expandedParents={expandedParents}
+                selectedAncestors={selectedAncestors}
+                hasSearchQuery={trimmedQuery.length > 0}
+                subtreeMatches={subtreeMatches}
+                onSelectThread={onSelectThread}
+                onToggleExpand={toggleParentExpanded}
               />
             ))}
           </div>
@@ -324,54 +382,134 @@ export function V2DirectoryPane({
   );
 }
 
-function DirectorySessionRow({
+function DirectoryThreadTree({
   thread,
-  focused,
-  onSelect,
+  depth,
+  selectedThreadId,
+  childrenByParentId,
+  expandedParents,
+  selectedAncestors,
+  hasSearchQuery,
+  subtreeMatches,
+  onSelectThread,
+  onToggleExpand,
 }: {
   readonly thread: V2ShowcaseThread;
-  readonly focused: boolean;
-  readonly onSelect: () => void;
+  readonly depth: number;
+  readonly selectedThreadId: string;
+  readonly childrenByParentId: ReadonlyMap<string, ReadonlyArray<V2ShowcaseThread>>;
+  readonly expandedParents: ReadonlySet<string>;
+  readonly selectedAncestors: ReadonlySet<string>;
+  readonly hasSearchQuery: boolean;
+  readonly subtreeMatches: (threadId: string) => boolean;
+  readonly onSelectThread: (threadId: string) => void;
+  readonly onToggleExpand: (parentId: string) => void;
 }) {
+  const gt = useGT();
+  const rawChildren = childrenByParentId.get(thread.id) ?? [];
+  const visibleChildren = hasSearchQuery
+    ? rawChildren.filter((child) => subtreeMatches(child.id))
+    : rawChildren;
+  const hasChildren = visibleChildren.length > 0;
+  const isExpanded =
+    hasChildren &&
+    (expandedParents.has(thread.id) || selectedAncestors.has(thread.id) || hasSearchQuery);
+
+  const focused = thread.id === selectedThreadId;
   const hasBeacons =
-    (thread.activeSubagents ?? 0) > 0 ||
-    (thread.activeTerminals ?? 0) > 0 ||
-    (thread.activeSideChats ?? 0) > 0;
+    !hasChildren &&
+    ((thread.activeSubagents ?? 0) > 0 ||
+      (thread.activeTerminals ?? 0) > 0 ||
+      (thread.activeSideChats ?? 0) > 0);
 
   return (
-    <button
-      type="button"
-      className="v2-sess-row"
-      data-open={
-        focused || thread.status === "running" || thread.status === "waiting" ? "true" : undefined
-      }
-      data-focused={focused ? "true" : undefined}
-      onClick={onSelect}
-    >
-      <span className="v2-dot" data-status={thread.status} />
-      <span className="v2-sess-title">{thread.title}</span>
-      {hasBeacons ? (
-        <span className="v2-sess-beacons">
-          {(thread.activeSubagents ?? 0) > 0 ? (
-            <span className="v2-sess-beacon">
-              <GitBranchIcon size={10} strokeWidth={1.7} aria-hidden />
-              {thread.activeSubagents}
+    <div className="v2-sess-node">
+      <div
+        className="v2-sess-row-wrap"
+        data-open={
+          focused || thread.status === "running" || thread.status === "waiting" ? "true" : undefined
+        }
+        data-focused={focused ? "true" : undefined}
+        data-child={depth > 0 ? "true" : undefined}
+      >
+        <button type="button" className="v2-sess-row" onClick={() => onSelectThread(thread.id)}>
+          {depth > 0 ? (
+            <span
+              className="v2-child-kind-icon"
+              data-kind={thread.childKind ?? (thread.isSideChat ? "side-chat" : "subtask")}
+              aria-hidden
+            >
+              {thread.isSideChat || thread.childKind === "side-chat" ? (
+                <MessageSquareIcon size={10.5} strokeWidth={1.7} />
+              ) : thread.childKind === "subagent" ? (
+                <GitBranchIcon size={10.5} strokeWidth={1.7} />
+              ) : (
+                <CornerDownRightIcon size={10.5} strokeWidth={1.7} />
+              )}
             </span>
           ) : null}
-          {(thread.activeTerminals ?? 0) > 0 ? (
-            <span className="v2-sess-beacon">
-              <TerminalIcon size={10} strokeWidth={1.7} aria-hidden />
-              {thread.activeTerminals}
-            </span>
-          ) : null}
-          {(thread.activeSideChats ?? 0) > 0 ? (
-            <span className="v2-sess-beacon">
-              <MessageSquareIcon size={10} strokeWidth={1.7} aria-hidden />
-              {thread.activeSideChats}
-            </span>
-          ) : null}
-        </span>
+          <span className="v2-dot" data-status={thread.status} />
+          <span className="v2-sess-title">{thread.title}</span>
+        </button>
+
+        {hasChildren ? (
+          <button
+            type="button"
+            className="v2-child-toggle"
+            aria-expanded={isExpanded}
+            aria-label={isExpanded ? gt("Collapse") : gt("Expand")}
+            onClick={() => onToggleExpand(thread.id)}
+          >
+            {isExpanded ? (
+              <ChevronDownIcon size={11} strokeWidth={1.8} />
+            ) : (
+              <ChevronRightIcon size={11} strokeWidth={1.8} />
+            )}
+            <span>{visibleChildren.length}</span>
+          </button>
+        ) : hasBeacons ? (
+          <span className="v2-sess-beacons">
+            {(thread.activeSubagents ?? 0) > 0 ? (
+              <span className="v2-sess-beacon">
+                <GitBranchIcon size={10} strokeWidth={1.7} aria-hidden />
+                {thread.activeSubagents}
+              </span>
+            ) : null}
+            {(thread.activeTerminals ?? 0) > 0 ? (
+              <span className="v2-sess-beacon">
+                <TerminalIcon size={10} strokeWidth={1.7} aria-hidden />
+                {thread.activeTerminals}
+              </span>
+            ) : null}
+            {(thread.activeSideChats ?? 0) > 0 ? (
+              <span className="v2-sess-beacon">
+                <MessageSquareIcon size={10} strokeWidth={1.7} aria-hidden />
+                {thread.activeSideChats}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+
+      {isExpanded && depth < 3 ? (
+        <div className="v2-child-list" data-v2-child-list="true">
+          {visibleChildren.map((child) => (
+            <DirectoryThreadTree
+              key={child.id}
+              thread={child}
+              depth={depth + 1}
+              selectedThreadId={selectedThreadId}
+              childrenByParentId={childrenByParentId}
+              expandedParents={expandedParents}
+              selectedAncestors={selectedAncestors}
+              hasSearchQuery={hasSearchQuery}
+              subtreeMatches={subtreeMatches}
+              onSelectThread={onSelectThread}
+              onToggleExpand={onToggleExpand}
+            />
+          ))}
+        </div>
       ) : null}
-    </button>
+    </div>
   );
 }

@@ -1,5 +1,5 @@
 import { T, useGT } from "gt-react";
-import { Link2Icon, XIcon } from "lucide-react";
+import { Link2Icon, PanelLeftOpenIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { connectPairing as connectPairingAtom } from "~/connection/onboarding";
@@ -16,6 +16,7 @@ import { V2SessionHeader } from "../session/V2SessionHeader";
 import { setV2Appearance, useV2Appearance } from "../state/appearanceStore";
 
 export function V2RootApp() {
+  const gt = useGT();
   const appearance = useV2Appearance();
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [directoryCollapsed, setDirectoryCollapsed] = useState(false);
@@ -26,6 +27,38 @@ export function V2RootApp() {
   >({});
   const [connectOpen, setConnectOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const arcCloseTimerRef = useRef<number | null>(null);
+
+  const clearArcCloseTimer = () => {
+    if (arcCloseTimerRef.current !== null) {
+      window.clearTimeout(arcCloseTimerRef.current);
+      arcCloseTimerRef.current = null;
+    }
+  };
+
+  const openArcDrawer = () => {
+    clearArcCloseTimer();
+    setArcDrawerOpen(true);
+  };
+
+  const scheduleCloseArcDrawer = () => {
+    clearArcCloseTimer();
+    arcCloseTimerRef.current = window.setTimeout(() => {
+      arcCloseTimerRef.current = null;
+      setArcDrawerOpen(false);
+    }, 180);
+  };
+
+  // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- clears pending hover-close timer on unmount
+  useEffect(
+    () => () => {
+      if (arcCloseTimerRef.current !== null) {
+        window.clearTimeout(arcCloseTimerRef.current);
+        arcCloseTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const workspace = useV2WorkspaceData(appearance.dataMode, selectedThreadId);
   const activeThread = workspace.selectedThread;
@@ -122,11 +155,27 @@ export function V2RootApp() {
 
           {directoryCollapsed ? (
             <>
-              <div className="v2-arc-hotspot" onMouseEnter={() => setArcDrawerOpen(true)} />
+              <button
+                type="button"
+                className="v2-arc-orb v2-no-drag"
+                data-hidden={arcDrawerOpen ? "true" : undefined}
+                aria-label={gt("Expand sidebar")}
+                onMouseEnter={openArcDrawer}
+                onMouseLeave={scheduleCloseArcDrawer}
+                onFocus={openArcDrawer}
+                onClick={() => {
+                  clearArcCloseTimer();
+                  setDirectoryCollapsed(false);
+                  setArcDrawerOpen(false);
+                }}
+              >
+                <PanelLeftOpenIcon size={15} strokeWidth={1.7} />
+              </button>
               <div
                 className="v2-arc-drawer"
                 data-open={arcDrawerOpen ? "true" : "false"}
-                onMouseLeave={() => setArcDrawerOpen(false)}
+                onMouseEnter={openArcDrawer}
+                onMouseLeave={scheduleCloseArcDrawer}
               >
                 {directoryNode}
               </div>

@@ -190,6 +190,22 @@ function WorkSummaryBlock({
   );
 }
 
+function splitDisplayFilePath(rawPath: string): {
+  readonly normalized: string;
+  readonly fileName: string;
+  readonly dirTail: string;
+} {
+  const normalized = rawPath.replace(/\\/g, "/").replace(/^\/([A-Za-z]:\/)/, "$1");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    return { normalized, fileName: rawPath, dirTail: "" };
+  }
+  const fileName = segments[segments.length - 1] ?? rawPath;
+  const dirSegments = segments.slice(Math.max(0, segments.length - 3), -1);
+  const dirTail = dirSegments.length > 0 ? `${dirSegments.join("/")}/` : "";
+  return { normalized, fileName, dirTail };
+}
+
 function EditFileRow({
   filePath,
   added,
@@ -201,18 +217,38 @@ function EditFileRow({
   readonly removed: number;
   readonly diffPreview: string | undefined;
 }) {
+  const { normalized, fileName, dirTail } = splitDisplayFilePath(filePath);
+  const hasStats = added > 0 || removed > 0;
+  const showHoverCard = Boolean(diffPreview) || normalized !== fileName;
+
   return (
     <div className="v2-edit-row-wrap">
       <button type="button" className="v2-edit-row">
-        <FileCode2Icon size={12.5} strokeWidth={1.65} style={{ color: "var(--v2-ink-3)" }} />
+        <FileCode2Icon
+          size={12.5}
+          strokeWidth={1.65}
+          style={{ color: "var(--v2-ink-3)", flexShrink: 0 }}
+        />
         <span className="v2-edit-badge">
           <T>Edit</T>
         </span>
-        <span>{filePath}</span>
-        <span className="v2-diff-add">+{added}</span>
-        <span className="v2-diff-del">-{removed}</span>
+        <span className="v2-edit-path">
+          <span className="v2-edit-name">{fileName}</span>
+          {dirTail ? <span className="v2-edit-dir">{dirTail}</span> : null}
+        </span>
+        {hasStats ? (
+          <span className="v2-edit-stats">
+            {added > 0 ? <span className="v2-diff-add">+{added}</span> : null}
+            {removed > 0 ? <span className="v2-diff-del">-{removed}</span> : null}
+          </span>
+        ) : null}
       </button>
-      {diffPreview ? <div className="v2-diff-hover-card">{diffPreview}</div> : null}
+      {showHoverCard ? (
+        <div className="v2-diff-hover-card">
+          <div className="v2-diff-hover-path">{normalized}</div>
+          {diffPreview ? <div>{diffPreview}</div> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
