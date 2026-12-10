@@ -116,6 +116,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   getClientPlatform: () => clientPlatform,
+  windowControl: (action) => ipcRenderer.invoke(IpcChannels.WINDOW_CONTROL_CHANNEL, action),
   relaunchApp: (reason?: string) => ipcRenderer.invoke(IpcChannels.RELAUNCH_APP_CHANNEL, reason),
   setNotificationBadge: (badge) =>
     ipcRenderer.invoke(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, badge),

@@ -56,6 +56,7 @@ import {
   pasteAsText,
   probeRemoteEditors,
   revealWindow,
+  windowControl,
   pickFolder,
   toLocalBackendPath,
   pickProjectFavicon,
@@ -129,6 +130,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(getLocalEnvironmentBearerToken);
 
   yield* ipc.handle(startFileDrag);
+  yield* ipc.handle(windowControl);
   yield* ipc.handle(relaunchApp);
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);

@@ -26,10 +26,16 @@ type CollabKind = "off" | "auto" | "split";
 type PermissionKind = "full" | "auto-edits" | "manual";
 
 const PINNED_MODELS = [
-  { id: "gemini-4-neon", name: "Gemini 4 Neon", shortcut: "Ctrl+1" },
-  { id: "claude-opus-5-5", name: "Claude Opus 5.5", shortcut: "Ctrl+2" },
-  { id: "gpt-6-2-sol", name: "GPT 6.2 Sol", shortcut: "Ctrl+3" },
+  { id: "gemini-4-neon", name: "Gemini 4 Neon", family: "gemini", shortcut: "Ctrl+1" },
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", family: "claude", shortcut: "Ctrl+2" },
+  { id: "gpt-6-2-sol", name: "GPT 6.2 Sol", family: "gpt", shortcut: "Ctrl+3" },
 ] as const;
+
+const EFFORT_FILL_PCT: Readonly<Record<EffortLevel, string>> = {
+  med: "38%",
+  high: "68%",
+  max: "100%",
+};
 
 export interface V2ComposerProps {
   readonly thread: V2ShowcaseThread;
@@ -69,31 +75,50 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
   return (
     <div className="v2-composer-dock" data-v2-composer-dock="true">
       <div className="v2-composer-lane">
-        {/* 25px Task Progress Micro-Bar */}
+        {/* 25px Task Progress Micro-Bar (expandable checklist) */}
         {thread.taskProgress ? (
-          <div className="v2-task-bar">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-              <CheckIcon size={12} strokeWidth={1.8} style={{ color: "var(--v2-ok)" }} />
-              <span style={{ fontWeight: 600, color: "var(--v2-ink)" }}>
-                {thread.taskProgress.done}/{thread.taskProgress.total}
+          <div className="v2-task-wrap">
+            {taskExpanded && thread.taskProgress.steps && thread.taskProgress.steps.length > 0 ? (
+              <div className="v2-task-list" data-v2-task-list="true">
+                {thread.taskProgress.steps.map((step) => (
+                  <div
+                    key={step.label}
+                    className="v2-task-item"
+                    data-done={step.done ? "true" : undefined}
+                  >
+                    <span className="v2-task-check" aria-hidden>
+                      {step.done ? <CheckIcon size={10.5} strokeWidth={2.2} /> : null}
+                    </span>
+                    <span>{step.label}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <div className="v2-task-bar">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <CheckIcon size={12} strokeWidth={1.8} style={{ color: "var(--v2-ok)" }} />
+                <span style={{ fontWeight: 600, color: "var(--v2-ink)" }}>
+                  {thread.taskProgress.done}/{thread.taskProgress.total}
+                </span>
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {thread.taskProgress.currentStep}
+                </span>
               </span>
-              <span
-                style={{
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
+              <button
+                type="button"
+                className="v2-pill-btn"
+                aria-expanded={taskExpanded}
+                onClick={() => setTaskExpanded((cur) => !cur)}
               >
-                {thread.taskProgress.currentStep}
-              </span>
-            </span>
-            <button
-              type="button"
-              className="v2-pill-btn"
-              onClick={() => setTaskExpanded((cur) => !cur)}
-            >
-              {taskExpanded ? <T>Collapse</T> : <T>Expand</T>}
-            </button>
+                {taskExpanded ? <T>Collapse</T> : <T>Expand</T>}
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -232,17 +257,24 @@ export function V2Composer({ thread, draftText, onChangeDraft, onPreviewSubmit }
               <button
                 type="button"
                 className="v2-model-btn"
+                data-model-family={selectedModel.family}
+                data-effort={effort}
                 aria-expanded={openPopover === "model"}
+                aria-label={`${selectedModel.name} · ${effortLabel}`}
                 onClick={() => setOpenPopover((cur) => (cur === "model" ? null : "model"))}
               >
-                <span>{selectedModel.name}</span>
-                <span className="v2-model-effort" data-effort={effort}>
-                  {effortLabel}
+                <span
+                  className="v2-model-effort-fill"
+                  style={{ width: EFFORT_FILL_PCT[effort] }}
+                  aria-hidden
+                />
+                <span className="v2-model-btn-content">
+                  <span>{selectedModel.name}</span>
+                  {nonDefaultSuffix ? (
+                    <span className="v2-model-suffix">{nonDefaultSuffix}</span>
+                  ) : null}
+                  <ChevronDownIcon size={12} strokeWidth={1.65} />
                 </span>
-                {nonDefaultSuffix ? (
-                  <span className="v2-model-suffix">{nonDefaultSuffix}</span>
-                ) : null}
-                <ChevronDownIcon size={12} strokeWidth={1.65} />
               </button>
             </div>
 

@@ -332,13 +332,27 @@ function PlanCard({
   readonly title: string;
   readonly steps: ReadonlyArray<string>;
 }) {
+  const [expanded, setExpanded] = useState(true);
   const [approved, setApproved] = useState(false);
   return (
-    <div className="v2-plan-card">
+    <div className="v2-plan-card" data-v2-plan-card="true">
       <div
         style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
       >
-        <span style={{ fontSize: 12.5, fontWeight: 640, color: "var(--v2-ink)" }}>{title}</span>
+        <button
+          type="button"
+          className="v2-plan-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((cur) => !cur)}
+        >
+          {expanded ? (
+            <ChevronDownIcon size={13} strokeWidth={1.7} />
+          ) : (
+            <ChevronRightIcon size={13} strokeWidth={1.7} />
+          )}
+          <span style={{ fontSize: 12.5, fontWeight: 640, color: "var(--v2-ink)" }}>{title}</span>
+          <span className="v2-plan-count">{steps.length}</span>
+        </button>
         <button
           type="button"
           className="v2-pill-btn"
@@ -349,21 +363,23 @@ function PlanCard({
           <span>{approved ? <T>Approved</T> : <T>Approve</T>}</span>
         </button>
       </div>
-      <ol
-        style={{
-          margin: 0,
-          paddingLeft: 18,
-          display: "flex",
-          flexDirection: "column",
-          gap: 3,
-          fontSize: 12,
-          color: "var(--v2-ink-2)",
-        }}
-      >
-        {steps.map((step) => (
-          <li key={`${itemId}-${step}`}>{step}</li>
-        ))}
-      </ol>
+      {expanded ? (
+        <ol
+          style={{
+            margin: 0,
+            paddingLeft: 18,
+            display: "flex",
+            flexDirection: "column",
+            gap: 3,
+            fontSize: 12,
+            color: "var(--v2-ink-2)",
+          }}
+        >
+          {steps.map((step) => (
+            <li key={`${itemId}-${step}`}>{step}</li>
+          ))}
+        </ol>
+      ) : null}
     </div>
   );
 }

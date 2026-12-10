@@ -118,7 +118,7 @@ export function V2RootApp() {
     setSelectedThreadId("demo-new-draft");
   };
 
-  const directoryNode = (
+  const renderDirectory = (isFloatingDrawer: boolean) => (
     <V2DirectoryPane
       projects={workspace.projects}
       threads={workspace.threads}
@@ -127,6 +127,7 @@ export function V2RootApp() {
       hasLiveData={workspace.hasLiveData}
       connectedEnvironmentCount={workspace.connectedEnvironmentCount}
       searchInputRef={searchInputRef}
+      isFloatingDrawer={isFloatingDrawer}
       onSelectThread={(threadId) => {
         setSelectedThreadId(threadId);
         setArcDrawerOpen(false);
@@ -134,6 +135,11 @@ export function V2RootApp() {
       onCreateDraft={handleCreateDraft}
       onCollapse={() => {
         setDirectoryCollapsed(true);
+        setArcDrawerOpen(false);
+      }}
+      onPin={() => {
+        clearArcCloseTimer();
+        setDirectoryCollapsed(false);
         setArcDrawerOpen(false);
       }}
       onOpenConnect={() => setConnectOpen(true)}
@@ -151,33 +157,37 @@ export function V2RootApp() {
 
       <div className="v2-frame">
         <div className="v2-canvas">
-          {!directoryCollapsed ? directoryNode : null}
+          {!directoryCollapsed ? renderDirectory(false) : null}
 
           {directoryCollapsed ? (
             <>
-              <button
-                type="button"
-                className="v2-arc-orb v2-no-drag"
+              <div
+                className="v2-orb-rail v2-no-drag"
                 data-hidden={arcDrawerOpen ? "true" : undefined}
-                aria-label={gt("Expand sidebar")}
-                onMouseEnter={openArcDrawer}
-                onMouseLeave={scheduleCloseArcDrawer}
-                onFocus={openArcDrawer}
-                onClick={() => {
-                  clearArcCloseTimer();
-                  setDirectoryCollapsed(false);
-                  setArcDrawerOpen(false);
-                }}
               >
-                <PanelLeftOpenIcon size={15} strokeWidth={1.7} />
-              </button>
+                <button
+                  type="button"
+                  className="v2-arc-orb"
+                  aria-label={gt("Expand sidebar")}
+                  onMouseEnter={openArcDrawer}
+                  onMouseLeave={scheduleCloseArcDrawer}
+                  onFocus={openArcDrawer}
+                  onClick={() => {
+                    clearArcCloseTimer();
+                    setDirectoryCollapsed(false);
+                    setArcDrawerOpen(false);
+                  }}
+                >
+                  <PanelLeftOpenIcon size={15} strokeWidth={1.7} />
+                </button>
+              </div>
               <div
                 className="v2-arc-drawer"
                 data-open={arcDrawerOpen ? "true" : "false"}
                 onMouseEnter={openArcDrawer}
                 onMouseLeave={scheduleCloseArcDrawer}
               >
-                {directoryNode}
+                {renderDirectory(true)}
               </div>
             </>
           ) : null}
@@ -186,14 +196,7 @@ export function V2RootApp() {
             className="v2-session-col"
             data-side-chat={activeThread.isSideChat ? "true" : undefined}
           >
-            <V2SessionHeader
-              thread={activeThread}
-              directoryCollapsed={directoryCollapsed}
-              onExpandDirectory={() => {
-                setDirectoryCollapsed(false);
-                setArcDrawerOpen(false);
-              }}
-            />
+            <V2SessionHeader thread={activeThread} />
 
             <V2MessageStream
               items={activeItems}

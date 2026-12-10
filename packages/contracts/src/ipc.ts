@@ -97,6 +97,7 @@ export type DesktopUpdateStatus =
 export type DesktopRuntimeArch = "arm64" | "x64" | "other";
 export type DesktopTheme = "light" | "dark" | "system";
 export type DesktopAppStageLabel = "Alpha" | "Beta" | "Dev" | "Nightly";
+export type DesktopWindowControlAction = "minimize" | "toggle-maximize" | "close";
 
 export const DesktopUpdateStatusSchema = Schema.Literals([
   "disabled",
@@ -1154,6 +1155,7 @@ export interface DesktopBridge {
   getRelayTelemetryEnabled: () => boolean | null;
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
+  windowControl?: (action: DesktopWindowControlAction) => Promise<void>;
   relaunchApp?: (reason?: string) => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;

@@ -11,6 +11,7 @@ import {
   MessageSquareIcon,
   PaletteIcon,
   PanelLeftCloseIcon,
+  PinIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
@@ -35,9 +36,11 @@ export interface V2DirectoryPaneProps {
   readonly hasLiveData: boolean;
   readonly connectedEnvironmentCount: number;
   readonly searchInputRef: RefObject<HTMLInputElement | null>;
+  readonly isFloatingDrawer?: boolean;
   readonly onSelectThread: (threadId: string) => void;
   readonly onCreateDraft: () => void;
   readonly onCollapse: () => void;
+  readonly onPin?: () => void;
   readonly onOpenConnect: () => void;
 }
 
@@ -49,9 +52,11 @@ export function V2DirectoryPane({
   hasLiveData,
   connectedEnvironmentCount,
   searchInputRef,
+  isFloatingDrawer = false,
   onSelectThread,
   onCreateDraft,
   onCollapse,
+  onPin,
   onOpenConnect,
 }: V2DirectoryPaneProps) {
   const gt = useGT();
@@ -167,14 +172,25 @@ export function V2DirectoryPane({
         >
           <PlusIcon size={14} strokeWidth={1.65} />
         </button>
-        <button
-          type="button"
-          className="v2-icon-btn v2-dir-collapse-btn"
-          aria-label={gt("Collapse sidebar")}
-          onClick={onCollapse}
-        >
-          <PanelLeftCloseIcon size={13.5} strokeWidth={1.65} />
-        </button>
+        {isFloatingDrawer ? (
+          <button
+            type="button"
+            className="v2-icon-btn v2-dir-pin-btn"
+            aria-label={gt("Pin sidebar")}
+            onClick={onPin}
+          >
+            <PinIcon size={13} strokeWidth={1.7} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="v2-icon-btn v2-dir-collapse-btn"
+            aria-label={gt("Collapse sidebar")}
+            onClick={onCollapse}
+          >
+            <PanelLeftCloseIcon size={13.5} strokeWidth={1.65} />
+          </button>
+        )}
       </div>
 
       {/* Zero-badge directory tree */}
@@ -491,7 +507,7 @@ function DirectoryThreadTree({
         ) : null}
       </div>
 
-      {isExpanded && depth < 3 ? (
+      {isExpanded && depth < 5 ? (
         <div className="v2-child-list" data-v2-child-list="true">
           {visibleChildren.map((child) => (
             <DirectoryThreadTree

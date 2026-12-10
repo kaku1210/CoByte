@@ -45,21 +45,39 @@ describe("V2RootApp (M1 clean-slate UI)", () => {
     await userEvent.click(screen.getByRole("button", { name: "T2" }));
     expect(root?.getAttribute("data-glass-tier")).toBe("t2");
 
-    // Composer model button displays active reasoning effort directly and updates live
+    // Composer model button displays effort energy fill bar and updates live (68% -> 100%)
     const modelButton = screen.getByRole("button", { name: /Gemini 4 Neon/ });
-    expect(screen.container.querySelector(".v2-model-effort")?.textContent).toBe("High");
+    expect(
+      (screen.container.querySelector(".v2-model-effort-fill") as HTMLElement | null)?.style.width,
+    ).toBe("68%");
     await userEvent.click(modelButton);
     await expect.element(screen.getByText("All models")).toBeVisible();
     await expect.element(screen.getByText("Permissions")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Max" }));
-    expect(screen.container.querySelector(".v2-model-effort")?.textContent).toBe("Max");
+    expect(
+      (screen.container.querySelector(".v2-model-effort-fill") as HTMLElement | null)?.style.width,
+    ).toBe("100%");
+    await userEvent.click(modelButton);
 
-    // Parent -> child thread hierarchy expansion + single-line Edit row omitting +0 -0
+    // Task progress bar expands checklist and Plan card toggles
+    const taskExpandButton = screen.container.querySelector(".v2-task-bar button");
+    expect(taskExpandButton).not.toBeNull();
+    await userEvent.click(taskExpandButton as Element);
+    expect(screen.container.querySelector('[data-v2-task-list="true"]')).not.toBeNull();
+    const planToggle = screen.container.querySelector(".v2-plan-toggle");
+    expect(planToggle?.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(planToggle as Element);
+    expect(planToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    // Multi-level parent -> L1 -> L2 thread hierarchy expansion + single-line Edit row omitting +0 -0
     expect(screen.container.querySelector('[data-v2-child-list="true"]')).toBeNull();
     const childToggle = screen.container.querySelector(".v2-child-toggle");
     expect(childToggle).not.toBeNull();
     await userEvent.click(childToggle as Element);
-    expect(screen.container.querySelector('[data-v2-child-list="true"]')).not.toBeNull();
+    const l2Toggles = screen.container.querySelectorAll(".v2-child-toggle");
+    expect(l2Toggles.length).toBeGreaterThanOrEqual(2);
+    await userEvent.click(l2Toggles[1] as Element);
+    await expect.element(screen.getByText(/二级子任务/)).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: /审计 Windows WCO 与安全区/ }));
     const editRow = screen.container.querySelector(".v2-edit-row");
@@ -67,11 +85,13 @@ describe("V2RootApp (M1 clean-slate UI)", () => {
     expect(editRow?.textContent).not.toContain("+0");
     expect(editRow?.textContent).not.toContain("-0");
 
-    // Collapsing directory reveals floating Arc orb; clicking restores docked directory
+    // Collapsing directory reveals upper-left orb rail + Pin button inside floating drawer
     await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    const orb = screen.container.querySelector(".v2-arc-orb");
-    expect(orb).not.toBeNull();
-    await userEvent.click(orb as Element);
-    expect(screen.container.querySelector(".v2-arc-orb")).toBeNull();
+    const orbRail = screen.container.querySelector(".v2-orb-rail");
+    expect(orbRail).not.toBeNull();
+    const pinButton = screen.container.querySelector(".v2-dir-pin-btn");
+    expect(pinButton).not.toBeNull();
+    await userEvent.click(pinButton as Element);
+    expect(screen.container.querySelector(".v2-orb-rail")).toBeNull();
   });
 });

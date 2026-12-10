@@ -503,6 +503,38 @@ export const revealWindow = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const windowControl = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.WINDOW_CONTROL_CHANNEL,
+  payload: Schema.Literals(["minimize", "toggle-maximize", "close"]),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.windowControl")(function* (action, event) {
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const main = yield* electronWindow.main;
+    if (
+      event === undefined ||
+      Option.isNone(main) ||
+      main.value.isDestroyed() ||
+      main.value.webContents.id !== event.sender.id
+    ) {
+      return;
+    }
+    const win = main.value;
+    if (action === "minimize") {
+      win.minimize();
+      return;
+    }
+    if (action === "toggle-maximize") {
+      if (win.isMaximized()) {
+        win.unmaximize();
+      } else {
+        win.maximize();
+      }
+      return;
+    }
+    win.close();
+  }),
+});
+
 const htmlFullscreenStates = new WeakMap<
   Electron.BrowserWindow,
   { owned: boolean; leaving: boolean }

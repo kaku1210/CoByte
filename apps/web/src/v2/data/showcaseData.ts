@@ -45,6 +45,7 @@ export interface V2ShowcaseThread {
     readonly done: number;
     readonly total: number;
     readonly currentStep: string;
+    readonly steps?: ReadonlyArray<{ readonly label: string; readonly done: boolean }>;
   };
   readonly pendingApproval?: {
     readonly kind: "control-plane" | "provider-tool";
@@ -90,6 +91,13 @@ export const V2_SHOWCASE_THREADS: ReadonlyArray<V2ShowcaseThread> = [
       done: 3,
       total: 5,
       currentStep: "Align 3-element Slim Composer and 4-in-1 popover tokens",
+      steps: [
+        { label: "Build 4 optical materials & T2/T1/T0 glass tiers", done: true },
+        { label: "Implement recursive parent-child directory tree", done: true },
+        { label: "Align 3-element Slim Composer & effort fill bar", done: true },
+        { label: "Wire M2 binary split-tree breathing seam", done: false },
+        { label: "Replace settings with native paper 7-category pane", done: false },
+      ],
     },
     pendingApproval: {
       kind: "provider-tool",
@@ -247,7 +255,33 @@ export const V2_SHOWCASE_THREADS: ReadonlyArray<V2ShowcaseThread> = [
       {
         id: "sa3",
         kind: "assistant",
-        text: "已确认 `html.electron-windows` 下 `--v2-wco-right: 138px` 生效，且顶栏交互按钮已标注 `.v2-no-drag`。",
+        text: "已确认 `html.electron-windows` 下自定义琉璃胶囊窗口按钮与顶栏拖拽区域无冲突，且交互按钮均已标注 `.v2-no-drag`。",
+      },
+    ],
+  },
+  {
+    id: "demo-wco-mac-check",
+    projectId: "proj-cobyte",
+    parentId: "demo-wco-subagent",
+    childKind: "subtask",
+    title: "二级子任务 · macOS 交通灯避让与全屏回退",
+    status: "unread",
+    branch: "feat/web-ui-v2-reboot",
+    worktree: true,
+    dirtyFiles: 0,
+    dirtyAdded: 0,
+    dirtyRemoved: 0,
+    parentTitle: "子任务 · 审计 Windows WCO 与安全区",
+    items: [
+      {
+        id: "l2-1",
+        kind: "user",
+        text: "验证 macOS 非全屏时左侧 74px 交通灯安全区与全屏后归零。",
+      },
+      {
+        id: "l2-2",
+        kind: "assistant",
+        text: "已确认 `html:not(.electron-fullscreen).electron-macos` 下 `--v2-traffic-left: 74px` 生效，全屏自动释放。",
       },
     ],
   },
