@@ -126,6 +126,7 @@ import {
   toDesktopPairingLinkRecord,
   toDesktopClientSessionRecord,
   selectPairingEndpoint,
+  resolvePairingHostUrl,
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
   endpointDefaultPreferenceKey,
@@ -1146,6 +1147,15 @@ function ConnectionsSettingsContent({
   const newestPairingLink = visibleDesktopPairingLinks.find(
     (pairingLink) => pairingLink.id === newestPairingLinkId,
   );
+  const loopbackDesktopEndpointUrl =
+    desktopAdvertisedEndpoints.find((endpoint) => endpoint.reachability === "loopback")
+      ?.httpBaseUrl ?? null;
+  const pairingHostUrl = resolvePairingHostUrl({
+    endpointUrl: desktopServerExposureState?.endpointUrl,
+    localHttpUrl: loopbackDesktopEndpointUrl,
+    environmentDisplayUrl: accessEnvironment?.displayUrl,
+    isPrimaryAccess,
+  });
   const renderPairingClientsList = (
     pairingLinks: typeof visibleDesktopPairingLinks,
     clientSessions: typeof desktopClientSessions,
@@ -1153,6 +1163,7 @@ function ConnectionsSettingsContent({
     <PairingClientsList
       servedByEnvironment={isPrimaryAccess}
       endpointUrl={desktopServerExposureState?.endpointUrl}
+      hostUrl={pairingHostUrl}
       endpoints={visibleDesktopAdvertisedEndpoints}
       defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
       isLoading={isLoadingDesktopAccessManagement}

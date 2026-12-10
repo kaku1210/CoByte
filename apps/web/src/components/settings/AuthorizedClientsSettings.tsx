@@ -136,6 +136,7 @@ type PairingLinkListRowProps = {
   /** Whether this page is served by the environment the link pairs with. */
   servedByEnvironment: boolean;
   endpointUrl: string | null | undefined;
+  hostUrl?: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
   revokingPairingLinkId: string | null;
@@ -149,6 +150,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   defaultShareOpen,
   servedByEnvironment,
   endpointUrl,
+  hostUrl,
   endpoints,
   defaultEndpointKey,
   revokingPairingLinkId,
@@ -208,6 +210,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
       : servedByEnvironment
         ? currentOriginPairingUrl
         : null);
+  const displayHostUrl = hostUrl?.trim().replace(/\/+$/u, "") || null;
   const [failedCopyValue, setFailedCopyValue] = useState<string | null>(null);
   const revealValue = failedCopyValue ?? shareablePairingUrl ?? credential ?? "";
   const isRevealValueUrl = revealValue !== credential;
@@ -221,7 +224,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
 
   const { copyToClipboard } = useCopyToClipboard<{
     value: string;
-    kind: "code" | "hosted-link" | "link";
+    kind: "code" | "host" | "hosted-link" | "link";
   }>({
     onError: (error, { value, kind }) => {
       // Captured per attempt so concurrent copies cannot make the dialog
@@ -236,7 +239,9 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               ? gt("Could not copy hosted app link")
               : kind === "link"
                 ? gt("Could not copy pairing URL")
-                : gt("Could not copy pairing code")
+                : kind === "host"
+                  ? gt("Could not copy to clipboard")
+                  : gt("Could not copy pairing code")
             : gt("Clipboard copy unavailable"),
           description: canCopyToClipboard ? error.message : gt("Showing the full value instead."),
         }),
@@ -244,7 +249,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     },
   });
 
-  const copyPairingValue = (value: string, kind: "code" | "hosted-link" | "link") => {
+  const copyPairingValue = (value: string, kind: "code" | "host" | "hosted-link" | "link") => {
     copyToClipboard(value, { value, kind });
   };
 
@@ -297,12 +302,41 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               <T>Create a new link to share from this client.</T>
             </p>
           ) : shareablePairingUrl === null ? (
-            <p className="text-2xs text-muted-foreground/70">
-              <T>
-                Copy the token and pair from another client using this backend&apos;s reachable
-                host.
-              </T>
-            </p>
+            <>
+              <p className="text-2xs text-muted-foreground/70">
+                <T>
+                  Copy the token and pair from another client using this backend&apos;s reachable
+                  host.
+                </T>
+              </p>
+              {displayHostUrl ? (
+                <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1">
+                  <span className="shrink-0 text-2xs text-muted-foreground">
+                    <T>Address</T>
+                  </span>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground/90 select-all">
+                          {displayHostUrl}
+                        </code>
+                      }
+                    />
+                    <TooltipPopup side="top">{displayHostUrl}</TooltipPopup>
+                  </Tooltip>
+                  {canCopyToClipboard ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="shrink-0"
+                      onClick={() => copyPairingValue(displayHostUrl, "host")}
+                    >
+                      {gt("Copy address")}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           ) : null}
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -360,6 +394,16 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                 </DialogDescription>
               </DialogHeader>
               <DialogPanel>
+                {!isRevealValueUrl && displayHostUrl ? (
+                  <div className="mb-3 flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5">
+                    <span className="shrink-0 text-2xs text-muted-foreground">
+                      <T>Address</T>
+                    </span>
+                    <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground/90 select-all">
+                      {displayHostUrl}
+                    </code>
+                  </div>
+                ) : null}
                 <Textarea
                   readOnly
                   value={revealValue}
@@ -826,6 +870,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
 type PairingClientsListProps = {
   servedByEnvironment: boolean;
   endpointUrl: string | null | undefined;
+  hostUrl?: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
   isLoading: boolean;
@@ -843,6 +888,7 @@ type PairingClientsListProps = {
 export const PairingClientsList = memo(function PairingClientsList({
   servedByEnvironment,
   endpointUrl,
+  hostUrl,
   endpoints,
   defaultEndpointKey,
   isLoading,
@@ -866,6 +912,7 @@ export const PairingClientsList = memo(function PairingClientsList({
           defaultShareOpen={pairingLink.id === sharedPairingLinkId}
           servedByEnvironment={servedByEnvironment}
           endpointUrl={endpointUrl}
+          hostUrl={hostUrl}
           endpoints={endpoints}
           defaultEndpointKey={defaultEndpointKey}
           revokingPairingLinkId={revokingPairingLinkId}

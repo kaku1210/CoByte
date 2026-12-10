@@ -449,6 +449,23 @@ export function resolveAdvertisedEndpointPairingUrl(
   return resolveDesktopPairingUrl(endpoint.httpBaseUrl, credential);
 }
 
+export function resolvePairingHostUrl(input: {
+  readonly endpointUrl: string | null | undefined;
+  readonly localHttpUrl: string | null | undefined;
+  readonly environmentDisplayUrl: string | null | undefined;
+  readonly isPrimaryAccess: boolean;
+}): string | null {
+  const candidates = input.isPrimaryAccess
+    ? [input.endpointUrl, input.localHttpUrl, input.environmentDisplayUrl]
+    : [input.environmentDisplayUrl];
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    return trimmed.replace(/\/+$/u, "");
+  }
+  return null;
+}
+
 export function resolveCurrentOriginPairingUrl(
   credential: string,
   currentHref: string = window.location.href,

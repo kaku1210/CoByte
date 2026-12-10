@@ -6,6 +6,7 @@ import {
   parseManualDesktopSshTarget,
   resolveAccessEnvironmentId,
   resolveCurrentOriginPairingUrl,
+  resolvePairingHostUrl,
   resolveTailscaleServeBaseUrl,
   selectQrEndpointOption,
   togglePairingScopeSelection,
@@ -235,5 +236,52 @@ describe("isServerNetworkAccessible", () => {
     { authPolicy: null, directEndpoints: served, expected: false },
   ] as const)("$authPolicy with $directEndpoints.length endpoints", (row) => {
     expect(isServerNetworkAccessible(row)).toBe(row.expected);
+  });
+});
+
+describe("resolvePairingHostUrl", () => {
+  it.each([
+    {
+      label: "falls back to localHttpUrl for primary local-only desktop backend",
+      input: {
+        endpointUrl: null,
+        localHttpUrl: "http://127.0.0.1:3773/",
+        environmentDisplayUrl: "http://127.0.0.1:3773/",
+        isPrimaryAccess: true,
+      },
+      expected: "http://127.0.0.1:3773",
+    },
+    {
+      label: "prefers endpointUrl when primary desktop backend is network-accessible",
+      input: {
+        endpointUrl: "http://192.168.1.25:3773/",
+        localHttpUrl: "http://127.0.0.1:3773",
+        environmentDisplayUrl: "http://127.0.0.1:3773/",
+        isPrimaryAccess: true,
+      },
+      expected: "http://192.168.1.25:3773",
+    },
+    {
+      label: "uses environmentDisplayUrl when viewing a non-primary remote environment",
+      input: {
+        endpointUrl: "http://192.168.1.25:3773",
+        localHttpUrl: "http://127.0.0.1:3773",
+        environmentDisplayUrl: "https://remote.example.com:3773/",
+        isPrimaryAccess: false,
+      },
+      expected: "https://remote.example.com:3773",
+    },
+    {
+      label: "returns null when no host URL is available",
+      input: {
+        endpointUrl: null,
+        localHttpUrl: null,
+        environmentDisplayUrl: "   ",
+        isPrimaryAccess: true,
+      },
+      expected: null,
+    },
+  ])("$label", ({ input, expected }) => {
+    expect(resolvePairingHostUrl(input)).toBe(expected);
   });
 });
