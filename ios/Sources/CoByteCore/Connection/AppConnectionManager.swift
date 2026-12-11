@@ -390,6 +390,9 @@ public final class AppConnectionManager: ObservableObject {
             session: pairResult.session
         )
 
+        // Interactive pairing succeeds in the foreground; clear any stale background pause
+        // left over from app-switching before pairing so handshake, SSE, and outbox drain run.
+        isBackgrounded = false
         lanDirectEnabled = true
         startNetworkPathMonitoring()
         let summary = try await pendingServerPairs.finish(attempt, requireLatest: true) { [keychain] in

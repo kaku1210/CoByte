@@ -431,8 +431,10 @@ public struct CoByteRootView: View {
                     await connectionManager.suspendForBackground()
                 case .active:
                     language.syncFromPreferences()
-                    guard isEffectiveSessionActive else { return }
+                    // Always clear background pause on foreground return, including before
+                    // pairing completes (e.g. after switching apps to copy a pairing code).
                     await connectionManager.resumeFromBackground()
+                    guard isEffectiveSessionActive else { return }
                     await shellStore.refreshShell(
                         connector: effectiveConnector,
                         snapshotCache: snapshotCache,
@@ -862,6 +864,9 @@ public struct CoByteRootView: View {
     private func bootstrapCockpit() async {
         await connectionManager.bootstrap()
         guard isEffectiveSessionActive else { return }
+        if scenePhase == .active && connectionManager.status == .backgroundPaused {
+            await connectionManager.resumeFromBackground()
+        }
         await hydrateAndSyncActiveHost()
         if let pendingTarget = pendingDeepLinkTarget {
             pendingDeepLinkTarget = nil

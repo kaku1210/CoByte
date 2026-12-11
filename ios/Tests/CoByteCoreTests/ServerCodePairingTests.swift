@@ -1605,4 +1605,42 @@ final class ServerCodePairingTests: XCTestCase {
             "http://192.168.1.77:3773/v1/remote/exchange"
         )
     }
+
+    @MainActor
+    func testPairWithServerCodeRecoversFromStaleBackgroundPausedState() async throws {
+        let transport = MockCloudServerTransport(
+            validCode: "RESUME-AFTER-PAIR-CODE",
+            lanProbeSucceeds: false
+        )
+        let manager = AppConnectionManager(
+            keychain: SessionKeychain(
+                service: "com.cobyte.ios.tests.resume-after-pair",
+                accessibility: SessionKeychain.lockScreenAccessibility,
+                storage: PairingMemoryKeychainStorage()
+            ),
+            outbox: PersistentOutbox(
+                storageURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cobyte-test-outbox-resume-pair-\(UUID().uuidString).json"),
+                keychainStorage: PairingMemoryKeychainStorage()
+            ),
+            pathMonitor: PairingMockPathMonitor(
+                initial: NetworkPathSnapshot(isSatisfied: true, interfaceKind: .cellular)
+            ),
+            transportFactory: { transport },
+            lanDirectEnabled: true
+        )
+        defer { manager.shutdown() }
+
+        // Simulate switching away to copy the pairing code while unpaired.
+        await manager.suspendForBackground()
+        XCTAssertEqual(manager.status, .backgroundPaused)
+
+        // Pairing completes in the foreground and must transition online (not stay paused).
+        _ = try await manager.pairWithServerCode(
+            serverURL: URL(string: "https://t3.didyou.eat")!,
+            pairingCode: "RESUME-AFTER-PAIR-CODE"
+        )
+        XCTAssertTrue(manager.status.isOnline)
+        XCTAssertNotEqual(manager.status, .backgroundPaused)
+    }
 }
