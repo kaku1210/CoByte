@@ -25,6 +25,7 @@ import {
   type DesktopUpdateState,
   type DesktopWslState,
   type EnvironmentId,
+  type ExternalTunnelSettings,
   type ServerAuthPolicy,
   type ServerDirectEndpoint,
 } from "@cobyte/contracts";
@@ -414,6 +415,55 @@ export function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean 
   return endpoint.id.startsWith("tailscale-magicdns:");
 }
 
+/** Derive a shareable public endpoint from External Tunnel's configured health URL. */
+export function resolveExternalTunnelAdvertisedEndpoint(
+  externalTunnel: Pick<ExternalTunnelSettings, "healthUrl"> | null | undefined,
+  resolve: MessageResolver = m,
+): AdvertisedEndpoint | null {
+  const rawHealthUrl = externalTunnel?.healthUrl?.trim();
+  if (!rawHealthUrl) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawHealthUrl);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    parsed.username ||
+    parsed.password ||
+    isLoopbackHostname(parsed.hostname)
+  ) {
+    return null;
+  }
+  const httpBaseUrl = parsed.origin;
+  const wsBaseUrl = httpBaseUrl.replace(/^http/u, "ws");
+  const isHttps = parsed.protocol === "https:";
+  const label = resolve(msg("External tunnel"));
+  return {
+    id: `external-tunnel:${httpBaseUrl}`,
+    label,
+    provider: {
+      id: "external-tunnel",
+      label,
+      kind: "tunnel",
+      isAddon: false,
+    },
+    httpBaseUrl,
+    wsBaseUrl,
+    reachability: "public",
+    compatibility: {
+      // Self-hosted tunnels serve CoByte directly; keep hostedHttpsApp non-compatible
+      // so pairing links stay on the tunnel's own origin (`https://<host>/pair#token=...`).
+      hostedHttpsApp: "unknown",
+      desktopApp: "compatible",
+    },
+    source: "server",
+    status: "available",
+    ...(isHttps ? { isDefault: true } : {}),
+  };
+}
+
 export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
   if (endpoint.id.startsWith("desktop-loopback:")) {
     return "desktop-core:loopback:http";
@@ -432,6 +482,10 @@ export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): stri
   try {
     scheme = new URL(endpoint.httpBaseUrl).protocol.replace(/:$/u, "");
   } catch {}
+
+  if (endpoint.id.startsWith("external-tunnel:")) {
+    return `external-tunnel:public:${scheme}`;
+  }
 
   return `${endpoint.provider.id}:${endpoint.reachability}:${scheme}:${endpoint.label}`;
 }

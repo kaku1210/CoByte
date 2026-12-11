@@ -126,6 +126,7 @@ import {
   toDesktopPairingLinkRecord,
   toDesktopClientSessionRecord,
   selectPairingEndpoint,
+  resolveExternalTunnelAdvertisedEndpoint,
   resolvePairingHostUrl,
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
@@ -814,23 +815,31 @@ function ConnectionsSettingsContent({
       void handleRevokeOtherDesktopClients();
     }
   };
+  const externalTunnelEndpoint = resolveExternalTunnelAdvertisedEndpoint(
+    accessEnvironment?.serverConfig?.settings.externalTunnel,
+    m,
+  );
   const tailscaleHttpsEndpoint = desktopAdvertisedEndpoints.find(isTailscaleHttpsEndpoint) ?? null;
   const visibleDesktopNetworkAdvertisedEndpoints = isLocalBackendNetworkAccessible
     ? desktopAdvertisedEndpoints.filter((endpoint) => !isTailscaleHttpsEndpoint(endpoint))
     : [];
-  const visibleDesktopAdvertisedEndpoints = tailscaleHttpsEndpoint
-    ? [...visibleDesktopNetworkAdvertisedEndpoints, tailscaleHttpsEndpoint]
-    : visibleDesktopNetworkAdvertisedEndpoints;
+  const visibleDesktopAdvertisedEndpoints = [
+    ...(externalTunnelEndpoint &&
+    !visibleDesktopNetworkAdvertisedEndpoints.some(
+      (endpoint) => endpoint.httpBaseUrl === externalTunnelEndpoint.httpBaseUrl,
+    )
+      ? [externalTunnelEndpoint]
+      : []),
+    ...visibleDesktopNetworkAdvertisedEndpoints,
+    ...(tailscaleHttpsEndpoint ? [tailscaleHttpsEndpoint] : []),
+  ];
   const defaultDesktopNetworkAdvertisedEndpoint = selectPairingEndpoint(
     visibleDesktopNetworkAdvertisedEndpoints,
     defaultAdvertisedEndpointKey,
   );
   const defaultDesktopAdvertisedEndpoint =
-    defaultDesktopNetworkAdvertisedEndpoint ??
-    selectPairingEndpoint(
-      tailscaleHttpsEndpoint ? [tailscaleHttpsEndpoint] : [],
-      defaultAdvertisedEndpointKey,
-    );
+    selectPairingEndpoint(visibleDesktopAdvertisedEndpoints, defaultAdvertisedEndpointKey) ??
+    defaultDesktopNetworkAdvertisedEndpoint;
   const defaultDesktopAdvertisedEndpointKey = defaultDesktopAdvertisedEndpoint
     ? endpointDefaultPreferenceKey(defaultDesktopAdvertisedEndpoint)
     : null;
@@ -1151,7 +1160,7 @@ function ConnectionsSettingsContent({
     desktopAdvertisedEndpoints.find((endpoint) => endpoint.reachability === "loopback")
       ?.httpBaseUrl ?? null;
   const pairingHostUrl = resolvePairingHostUrl({
-    endpointUrl: desktopServerExposureState?.endpointUrl,
+    endpointUrl: desktopServerExposureState?.endpointUrl ?? externalTunnelEndpoint?.httpBaseUrl,
     localHttpUrl: loopbackDesktopEndpointUrl,
     environmentDisplayUrl: accessEnvironment?.displayUrl,
     isPrimaryAccess,
