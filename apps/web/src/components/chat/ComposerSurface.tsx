@@ -1,6 +1,41 @@
+import { useGT } from "gt-react";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 
+import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
+
+function MobileToggle({
+  controls,
+  minimized,
+  onToggle,
+}: {
+  controls: string;
+  minimized: boolean;
+  onToggle: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className={cn("flex justify-end", minimized ? "-mt-1.5" : "pb-1")}>
+      <Button
+        size="compact"
+        variant="glass"
+        className="pointer-events-auto z-20"
+        aria-controls={controls}
+        aria-expanded={!minimized}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          // Keep the target still through the tap, then dismiss the on-screen keyboard.
+          event.currentTarget.focus({ preventScroll: true });
+          onToggle();
+        }}
+      >
+        {minimized ? <ChevronUpIcon aria-hidden /> : <ChevronDownIcon aria-hidden />}
+        {minimized ? gt("Expand composer") : gt("Collapse")}
+      </Button>
+    </div>
+  );
+}
 
 function Shell({
   contextRow = false,
@@ -13,6 +48,7 @@ function Shell({
       data-context-row={contextRow || undefined}
       className={cn(
         "@container/composer-surface group/composer-surface relative isolate mx-auto w-full max-w-(--chat-content-max-width)",
+        "in-data-[chat-composer-minimized]:hidden",
         "[--chat-composer-drawer-inset:1.375rem] [--chat-composer-glass-surface:var(--card)] [--chat-composer-outline:rgb(0_0_0/8%)]",
         "dark:[--chat-composer-glass-surface:var(--surface-raised)] dark:[--chat-composer-highlight:rgb(255_255_255/3%)] dark:[--chat-composer-outline:color-mix(in_srgb,var(--color-white)_5%,transparent)]",
         "[html[data-theme-id]_&]:[--chat-composer-glass-surface:var(--app-theme-surface-raised)] [html[data-theme-id]_&]:[--chat-composer-outline:var(--app-theme-toolbar-border)]",
@@ -82,4 +118,4 @@ function ContextStrip({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export const ComposerSurface = { Shell, Host, Main, ContextStrip };
+export const ComposerSurface = { Shell, Host, Main, ContextStrip, MobileToggle };

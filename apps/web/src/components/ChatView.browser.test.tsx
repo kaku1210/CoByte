@@ -261,6 +261,8 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    // Folder rows show the linked PR badge on their second line.
+    boringSidebarMultilineRows: true,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   await page.viewport(1400, 900);
@@ -805,6 +807,87 @@ it.each(["new", "existing"] as const)(
     launch.release();
   },
 );
+
+it("folds the phone composer and dock together without losing the draft or dock preference", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const history = threadWithHistory("phone-reading", 1);
+  const thread = {
+    ...history,
+    runs: [{ ...history.runs[0]!, status: "running" as const, completedAt: null }],
+  };
+  using _environment = installFakeEnvironment([thread]);
+  await page.viewport(390, 844);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    uiLanguage: "zh-CN",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const collapse = page.getByRole("button", { name: "收起", exact: true });
+  const expand = page.getByRole("button", { name: "展开输入框", exact: true });
+  const hideBar = page.getByRole("button", { name: "隐藏快捷命令栏" });
+  const showBar = page.getByRole("button", { name: "显示置顶快捷命令栏" });
+  await expect.element(hideBar).toBeVisible();
+  await expect.element(collapse).toBeVisible();
+  const overlay = document.querySelector<HTMLElement>("[data-chat-composer-overlay]")!;
+  const composer = overlay.querySelector<HTMLElement>("[data-slot=composer-shell]")!;
+  const bar = document.querySelector<HTMLElement>("[data-cobyte-quick-commands-bar]")!;
+  const restingHeight = overlay.offsetHeight;
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(expand);
+  await expect.element(editor).toBeVisible();
+  await insertText("Draft for later");
+  await userEvent.click(collapse);
+  await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+  expect(composer).not.toBeVisible();
+  expect(overlay.querySelector("[data-cobyte-slot=statusBarItem]")).not.toBeVisible();
+  expect(bar).not.toBeVisible();
+  expect(overlay.offsetHeight).toBeLessThan(restingHeight);
+  await userEvent.click(expand);
+  await expect.element(hideBar).toBeVisible();
+  expect(composer).toBeVisible();
+  await expect.element(editor).toHaveTextContent("Draft for later");
+
+  await userEvent.click(hideBar);
+  await expect.element(showBar).toBeVisible();
+  await userEvent.click(collapse);
+  await expect.element(showBar).not.toBeInTheDocument();
+  await userEvent.click(expand);
+  await expect.element(showBar).toBeVisible();
+  await userEvent.click(showBar);
+
+  await userEvent.click(collapse);
+  await page.viewport(1200, 820);
+  await expect.element(hideBar).toBeVisible();
+  await expect.element(editor).toBeVisible();
+  await expect.element(expand).not.toBeInTheDocument();
+  await expect.element(collapse).not.toBeInTheDocument();
+
+  await page.viewport(320, 640);
+  await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+  // The bottom safe-area spacer must not intercept taps on the restore button.
+  const restore = expand.element();
+  const rect = restore.getBoundingClientRect();
+  expect(
+    restore.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 2)),
+  ).toBe(true);
+
+  const asking = threadWithQuestion("phone-reading", "Which file should change?");
+  const [request] = asking.runtimeRequests ?? [];
+  const question = asking.items.at(-1);
+  if (!request || !question) throw new Error("threadWithQuestion has no question");
+  await emitThreadEvent(thread.id, { type: "turn-item.updated", payload: question });
+  await emitThreadEvent(thread.id, { type: "runtime-request.updated", payload: request });
+  await expect.element(page.getByText("Which file should change?")).toBeVisible();
+  await expect.element(hideBar).toBeVisible();
+});
 
 it("a file picked after the phone composer collapses still attaches", async () => {
   const thread = threadWithHistory("thread-40993", 1);

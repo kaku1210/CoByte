@@ -242,7 +242,7 @@ export function WorkspaceDockShell({
 
   return (
     <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh [&:has([data-chat-composer-minimized])>[data-cobyte-quick-commands-bar]]:hidden"
       inert={background}
     >
       <DockviewAdapter

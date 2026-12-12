@@ -147,6 +147,7 @@ import {
   type SetStateAction,
   use,
   useEffect,
+  useId, // cobyte-seam-import:ui-slots-v01
   useLayoutEffect,
   useRef,
   useState,
@@ -701,11 +702,18 @@ export default function ChatView(props: ChatViewProps) {
   const composerFilesRef = useRef<ComposerFileAttachment[]>([]);
   const composerTerminalContextsRef = useRef<TerminalContextDraft[]>([]);
   const branchToolbarRef = useRef<BranchToolbarHandle>(null);
+  // cobyte-seam:ui-slots-v01
+  const composerBodyId = useId();
+  const [minimizedComposerThread, setMinimizedComposerThread] = useState<string | null>(null);
+  // end-cobyte-seam:ui-slots-v01
   const citeAssistantText = (
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => {
     const inserted = composerRef.current?.citeAssistantText(citation, sourceAnchor) ?? false;
+    // cobyte-seam:ui-slots-v01
+    if (inserted) setMinimizedComposerThread(null);
+    // end-cobyte-seam:ui-slots-v01
     if (!inserted) {
       toastManager.add({
         type: "warning",
@@ -720,6 +728,9 @@ export default function ChatView(props: ChatViewProps) {
   const citeAssistantTextStable = useStableCallback(citeAssistantText);
   const replyToResponseStable = useStableCallback((response: ResponseContextRecord) => {
     const accepted = composerRef.current?.replyToResponse(response) ?? false;
+    // cobyte-seam:ui-slots-v01
+    if (accepted) setMinimizedComposerThread(null);
+    // end-cobyte-seam:ui-slots-v01
     if (!accepted) {
       toastManager.add({
         type: "warning",
@@ -1902,6 +1913,23 @@ export default function ChatView(props: ChatViewProps) {
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
+  // cobyte-seam:ui-slots-v01
+  // A pending question or approval needs the composer even while the user is reading.
+  const showMobileComposerToggle =
+    isMobileViewport &&
+    !isElectron &&
+    !embedded &&
+    !backgroundThread &&
+    isServerThread &&
+    !isDraftHeroState &&
+    composerMounted &&
+    !queuedRunEdit.isEditing &&
+    activePendingApproval === null &&
+    activePendingUserInput === null &&
+    !activeThreadShell?.hasPendingUserInput;
+  const mobileComposerMinimized =
+    showMobileComposerToggle && minimizedComposerThread === routeThreadKey;
+  // end-cobyte-seam:ui-slots-v01
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -3925,6 +3953,17 @@ export default function ChatView(props: ChatViewProps) {
               }
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
+                {/* cobyte-seam:ui-slots-v01 */}
+                {showMobileComposerToggle ? (
+                  <ComposerSurface.MobileToggle
+                    controls={composerBodyId}
+                    minimized={mobileComposerMinimized}
+                    onToggle={() =>
+                      setMinimizedComposerThread(mobileComposerMinimized ? null : routeThreadKey)
+                    }
+                  />
+                ) : null}
+                {/* end-cobyte-seam:ui-slots-v01 */}
                 <div
                   data-chat-composer-stack="true"
                   className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
@@ -3949,6 +3988,10 @@ export default function ChatView(props: ChatViewProps) {
                   ) : null}
                   <div
                     ref={draftHeroComposerAnchorRef}
+                    // cobyte-seam:ui-slots-v01
+                    id={composerBodyId}
+                    data-chat-composer-minimized={mobileComposerMinimized || undefined}
+                    // end-cobyte-seam:ui-slots-v01
                     className="relative z-10"
                     style={
                       forceExpandedMobileComposer
@@ -4231,7 +4274,15 @@ export default function ChatView(props: ChatViewProps) {
                       </ComposerSurface.Shell>
                       {/* cobyte-seam:ui-slots-v01 */}
                       {!embedded && activeThreadRef ? (
-                        <PluginStatusBarStrip threadRef={activeThreadRef} />
+                        <div
+                          className={
+                            mobileComposerMinimized
+                              ? "hidden has-data-[cobyte-pending-approval-alert]:contents has-data-[cobyte-relay-approval-alert]:contents"
+                              : "contents"
+                          }
+                        >
+                          <PluginStatusBarStrip threadRef={activeThreadRef} />
+                        </div>
                       ) : null}
                       {/* end-cobyte-seam:ui-slots-v01 */}
                       {isDraftHeroState && composerBannerItems.length > 0 ? (
