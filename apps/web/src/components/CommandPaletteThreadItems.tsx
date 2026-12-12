@@ -30,6 +30,8 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import type { resolveSidebarProjectSelection } from "../sidebarProjectGrouping";
+import { resolveSidebarThreadDisplayProjectId } from "./Sidebar.logic";
 import { useThreadSearch } from "../state/queries";
 import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
@@ -67,7 +69,9 @@ function useProviderEntryByEnvironmentAndInstanceId() {
   );
 }
 
-function useConnectedThreadSearch(query: string) {
+type ProjectScope = ReturnType<typeof resolveSidebarProjectSelection>;
+
+function useConnectedThreadSearch(query: string, scope: ProjectScope) {
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const environmentIds: ReadonlyArray<EnvironmentId> = environments
@@ -83,11 +87,10 @@ function useConnectedThreadSearch(query: string) {
           }),
         )
       : undefined;
-  return useThreadSearch(
-    environmentIds,
-    query,
-    environmentLabels === undefined ? {} : { environmentLabels },
-  );
+  return useThreadSearch(environmentIds, query, {
+    ...(environmentLabels === undefined ? {} : { environmentLabels }),
+    ...(scope ? { projectIds: scope.refs.map((ref) => ref.projectId) } : {}),
+  });
 }
 
 /**
@@ -97,8 +100,9 @@ function useConnectedThreadSearch(query: string) {
 export function useCommandPaletteThreadItems(input: {
   readonly activeThread: { readonly environmentId: EnvironmentId; readonly id: ThreadId } | null;
   readonly threadSearchQuery: string;
+  readonly scope: ProjectScope;
 }) {
-  const { activeThread, threadSearchQuery } = input;
+  const { activeThread, threadSearchQuery, scope } = input;
   const messages = useMessages();
   const gt = useGT();
   const navigate = useNavigate();
@@ -106,7 +110,7 @@ export function useCommandPaletteThreadItems(input: {
   const delegatedUnderParent = useDelegatedUnderParent();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
-  const messageSearch = useConnectedThreadSearch(threadSearchQuery);
+  const messageSearch = useConnectedThreadSearch(threadSearchQuery, scope);
   const { projectByKey } = useProjectLookups();
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
@@ -115,7 +119,13 @@ export function useCommandPaletteThreadItems(input: {
   const { environments } = useEnvironments();
   const threadItems = buildThreadActionItems(
     {
-      threads,
+      threads: scope
+        ? threads.filter((thread) =>
+            scope.projectKeys.has(
+              `${thread.environmentId}:${resolveSidebarThreadDisplayProjectId(thread, projectByKey)}`,
+            ),
+          )
+        : threads,
       delegatedUnderParent,
       ...(environments.length > 1
         ? {

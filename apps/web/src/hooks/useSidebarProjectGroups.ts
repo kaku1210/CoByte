@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 
 import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
@@ -5,11 +6,34 @@ import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@cobyte/client-runtime/state/project-grouping";
-import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import {
+  buildSidebarProjectSnapshots,
+  resolveSidebarProjectSelection,
+  type SidebarProjectSnapshot,
+} from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
-import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../state/entities";
+import { environmentProjects } from "../state/projects";
+import {
+  useAllEnvironmentProjectSnapshotsReady,
+  useDelegatedUnderParent,
+  useProjects,
+  useQuietThreadShells,
+} from "../state/entities";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { useClientSettings } from "./useSettings";
+
+export function useSidebarProjectSelection(groups: readonly SidebarProjectSnapshot[]) {
+  const keys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
+  const settings = useClientSettings(selectProjectGroupingSettings);
+  const snapshotsReady = useAllEnvironmentProjectSnapshotsReady();
+  const configsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
+  return resolveSidebarProjectSelection({
+    groups,
+    keys,
+    settings,
+    canClearMissingScope: snapshotsReady && configsReady,
+  });
+}
 
 export function useSidebarProjectGroups() {
   const projects = useProjects();

@@ -128,6 +128,13 @@ describe("storage cleanup settings", () => {
   });
 });
 
+describe("ClientSettings project sidebar", () => {
+  it("groups by project by default and preserves a saved opt-out", () => {
+    expect(decodeClientSettings({}).boringSidebarEnabled).toBe(true);
+    expect(decodeClientSettings({ boringSidebarEnabled: false }).boringSidebarEnabled).toBe(false);
+  });
+});
+
 describe("ClientSettings terminal close confirmation", () => {
   it("keeps confirmation enabled for settings without a saved preference", () => {
     expect(decodeClientSettings({}).confirmTerminalClose).toBe(true);

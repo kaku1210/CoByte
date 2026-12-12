@@ -1,3 +1,4 @@
+import { scopedProjectKey } from "@cobyte/client-runtime/environment";
 import type {
   EnvironmentId,
   ProjectId,
@@ -8,6 +9,7 @@ import {
   buildProjectGroups,
   derivePhysicalProjectKey,
   isPickableProjectMember,
+  pickableProjectGroups,
   resolveScratchProjectScopeKey,
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
@@ -156,6 +158,31 @@ export function resolveSidebarProjectScopeKeys(input: {
   return [
     ...new Set(input.keys.flatMap((key) => resolveSidebarProjectScopeKey({ ...input, key }) ?? [])),
   ];
+}
+
+/** A saved filter names logical folders. Thread lists and drafts use their environment-qualified members. */
+export function resolveSidebarProjectSelection(
+  input: Parameters<typeof resolveSidebarProjectScopeKeys>[0],
+) {
+  if (input.keys.length === 0) return null;
+  const archived = new Set(
+    input.groups.filter((group) => group.archived).map((group) => group.projectKey),
+  );
+  const keys = resolveSidebarProjectScopeKeys(input).filter((key) => !archived.has(key));
+  if (keys.length === 0) return null;
+  const groups = pickableProjectGroups(input.groups).filter((group) =>
+    keys.includes(group.projectKey),
+  );
+  const refs = groups.flatMap((group) => group.memberProjectRefs);
+  // An empty set keeps unrelated projects out while the selected environments are still loading.
+  const projectKeys = new Set(refs.map(scopedProjectKey));
+  return {
+    keys,
+    groups,
+    refs,
+    projectKeys,
+    includesScratch: groups.some((group) => group.isScratch),
+  };
 }
 
 export function buildPhysicalToLogicalProjectKeyMap(input: {

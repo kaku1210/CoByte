@@ -22,9 +22,14 @@ import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { selectProjectGroupingSettings } from "@cobyte/client-runtime/state/project-grouping";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import { isElectron } from "../env";
+import {
+  buildSidebarProjectSnapshots,
+  resolveSidebarProjectSelection,
+} from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
-import { defaultProjectFallbackReadyAtom } from "../state/projects";
+import { defaultProjectFallbackReadyAtom, environmentProjects } from "../state/projects";
+import { allEnvironmentProjectSnapshotsReadyAtom } from "../state/shell";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
@@ -105,6 +110,18 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
       resolveEnvironmentLabel: () => null,
     });
+  const readProjectScope = () => {
+    const keys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    if (isElectron || keys.length === 0) return null;
+    return resolveSidebarProjectSelection({
+      groups: readProjectGroups(),
+      keys,
+      settings: selectProjectGroupingSettings(getClientSettings()),
+      canClearMissingScope:
+        appAtomRegistry.get(allEnvironmentProjectSnapshotsReadyAtom) &&
+        appAtomRegistry.get(environmentProjects.projectConfigsReadyAtom),
+    });
+  };
   const canOperatePreview = (environmentId: EnvironmentId) =>
     readEnvironmentScope(environmentId, AuthPreviewOperateScope);
 
@@ -116,7 +133,10 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
-    void startNewThreadFromContext(readThreadContext()).then((started) => {
+    void startNewThreadFromContext({
+      ...readThreadContext(),
+      projectScope: readProjectScope()?.projectKeys ?? null,
+    }).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
     });
   };
@@ -140,6 +160,12 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     {
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
+        const scope = readProjectScope();
+        if (scope && !scope.includesScratch) {
+          claim(event);
+          openCommandPalette({ open: "new-thread-in" });
+          return;
+        }
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,

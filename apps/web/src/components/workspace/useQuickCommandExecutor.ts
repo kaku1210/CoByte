@@ -1,3 +1,5 @@
+import { isElectron } from "~/env";
+import { useUiStateStore } from "~/uiStateStore";
 import { scopeProjectRef } from "@cobyte/client-runtime/environment";
 import {
   resolveQuickCommandLabel,
@@ -113,7 +115,10 @@ export function useQuickCommandExecutor(target: ThreadRouteTarget | null) {
     switch (command.actionId) {
       case "new-thread": {
         const projectRef = resolveActiveProjectRef(target);
-        if (projectRef) {
+        if (
+          projectRef &&
+          (isElectron || useUiStateStore.getState().sidebarProjectScopeKeys.length === 0)
+        ) {
           void handleNewThread(projectRef);
         } else {
           openCommandPalette({ open: "new-thread-in" });

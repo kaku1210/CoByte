@@ -1,4 +1,4 @@
-import { scopeProjectRef } from "@cobyte/client-runtime/environment";
+import { scopedProjectKey, scopeProjectRef } from "@cobyte/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@cobyte/client-runtime/state/shell";
 import type { EnvironmentId, ModelSelection, ProjectId, ScopedProjectRef } from "@cobyte/contracts";
 import type { ComposerThreadDraftState, DraftThreadEnvMode } from "../composerDraftStore";
@@ -29,6 +29,7 @@ export interface ChatThreadActionContext {
   readonly activeDraftThread: ThreadContextLike | null;
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
+  readonly projectScope?: ReadonlySet<string> | null;
   readonly handleNewThread: NewThreadHandler;
 }
 
@@ -100,7 +101,10 @@ export async function startNewThreadFromContext(
   context: ChatThreadActionContext,
 ): Promise<boolean> {
   const projectRef = resolveThreadActionProjectRef(context);
-  if (!projectRef) {
+  if (
+    !projectRef ||
+    (context.projectScope && !context.projectScope.has(scopedProjectKey(projectRef)))
+  ) {
     return false;
   }
 

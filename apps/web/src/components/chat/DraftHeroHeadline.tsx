@@ -19,7 +19,6 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { seedDraftModelSelection } from "~/lib/seedDraftModelSelection";
 import {
   deriveLogicalProjectKeyFromSettings,
-  pickableProjectGroups,
   selectProjectGroupingSettings,
 } from "@cobyte/client-runtime/state/project-grouping";
 import {
@@ -31,7 +30,7 @@ import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
-import { useSortedProjectGroups } from "../CommandPaletteLookups";
+import { useProjectPickerGroups } from "../CommandPaletteLookups";
 import {
   Combobox,
   ComboboxEmpty,
@@ -87,8 +86,8 @@ export function DraftHeroHeadline({
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const projectGroups = useSortedProjectGroups(environmentLabelById);
-  const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
+  const { projectGroups, pickerGroups, scope } = useProjectPickerGroups(environmentLabelById);
+  const showProjectEnvironments = projectGroupsSpanEnvironments(pickerGroups);
   const environmentMachineById = new Map(
     environments.map(
       (environment) =>
@@ -99,7 +98,7 @@ export function DraftHeroHeadline({
     ),
   );
   const projectPickerEntries = buildSidebarProjectPickerEntries({
-    groups: pickableProjectGroups(projectGroups),
+    groups: pickerGroups,
     preferredProjectRef: activeProjectRef,
   });
   const projectEntryByKey = new Map(
@@ -130,7 +129,8 @@ export function DraftHeroHeadline({
             project.id === activeProjectRef.projectId,
         ) ?? null);
   const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
-  const scratchWorkspaceRoot = scratchWorkspaceRootFor(scratchTargetEnvironmentId);
+  const scratchWorkspaceRoot =
+    !scope || scope.includesScratch ? scratchWorkspaceRootFor(scratchTargetEnvironmentId) : null;
   const isScratchDraft =
     activeProject !== null &&
     isScratchProject(activeProject, scratchWorkspaceRootFor(activeProject.environmentId));
@@ -139,7 +139,7 @@ export function DraftHeroHeadline({
   const pickerItems: readonly PickerItem[] = useOrderWhileOpen(
     [
       ...menuEntries.map(({ group }) => ({ value: group.projectKey, label: group.displayName })),
-      { value: ADD_PROJECT_VALUE, label: gt("Add project") },
+      ...(scope === null ? [{ value: ADD_PROJECT_VALUE, label: gt("Add project") }] : []),
     ],
     (item) => item.value,
     pickerOpen,

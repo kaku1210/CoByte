@@ -1,6 +1,6 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { scopeProjectRef } from "@cobyte/client-runtime/environment";
+import { scopedProjectKey, scopeProjectRef } from "@cobyte/client-runtime/environment";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -13,7 +13,16 @@ import { HostedEmptyState } from "../components/HostedEmptyState";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
-import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import {
+  LAST_USED_PROJECT_STORAGE_KEY,
+  lastUsedProjectKeySchema,
+  useNewThreadHandler,
+} from "../hooks/useHandleNewThread";
+import { useLocalStorage } from "../hooks/useLocalStorage";
+import {
+  useSidebarProjectGroups,
+  useSidebarProjectSelection,
+} from "../hooks/useSidebarProjectGroups";
 import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
@@ -45,12 +54,25 @@ function IndexDraftLanding() {
   const startedAttemptRef = useRef<number | null>(null);
   const [startState, setStartState] = useState({ failed: false, retryRequest: 0 });
 
+  const selection = useSidebarProjectSelection(useSidebarProjectGroups());
+  const scope = isElectron ? null : selection;
+  const [lastUsed] = useLocalStorage(LAST_USED_PROJECT_STORAGE_KEY, null, lastUsedProjectKeySchema);
+  const candidates = projects.filter(
+    (project) =>
+      project.archivedAt == null &&
+      (!scope ||
+        scope.projectKeys.has(
+          scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
+        )),
+  );
+  const remembered =
+    scope &&
+    candidates.find(
+      (project) =>
+        scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsed,
+    );
   const mostRecentProject =
-    sortScopedProjectsForSidebar(
-      projects.filter((project) => project.archivedAt == null),
-      threads,
-      "updated_at",
-    )[0] ?? null;
+    remembered ?? sortScopedProjectsForSidebar(candidates, threads, "updated_at")[0] ?? null;
   const attempt = startState.retryRequest;
 
   // oxlint-disable-next-line cobyte/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
@@ -88,7 +110,7 @@ function IndexDraftLanding() {
     ) : null;
   }
   // A pending environment cannot prove the workspace is empty.
-  return bootstrapped ? <NoProjectsHero /> : null;
+  return bootstrapped && !scope ? <NoProjectsHero /> : null;
 }
 
 function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
