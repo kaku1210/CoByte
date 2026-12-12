@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useRouter } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import type { EnvironmentSupervisor } from "@cobyte/client-runtime/connection";
 import { subscribe } from "@cobyte/client-runtime/rpc";
 import {
@@ -21,9 +21,9 @@ import {
   CheckIcon,
   DownloadIcon,
   FileJsonIcon,
+  MonitorSmartphoneIcon,
   PuzzleIcon,
   ShieldAlertIcon,
-  ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -449,21 +449,14 @@ export function PluginTimelineCardHost({ rowId }: { readonly rowId: string }) {
 /**
  * Seam 11d (`statusBarItem` slot in ChatView):
  * Compact bottom status strip exposing live TTFT/TPS/Cache metrics, anti-stall Watchdog,
- * Egress Guard shield, Plugins, Legacy Import trigger, and AI UI notifications.
+ * remote access, approval alerts, and AI UI notifications.
  */
 export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const { environments } = useEnvironments();
-  const {
-    pendingApprovalCount,
-    latestPendingApproval,
-    relayPendingApprovals,
-    pendingDecisionGateCount,
-    activeNotification,
-  } = usePluginSlotState();
+  const { latestPendingApproval, relayPendingApprovals, activeNotification } = usePluginSlotState();
   const [busyRelayApprovalId, setBusyRelayApprovalId] = useState<string | null>(null);
   const { summary, config } = useTokenOptimizerObservability(threadRef);
-  const totalApprovals = pendingApprovalCount + relayPendingApprovals.length;
 
   const latestApprovalHostLabel = latestPendingApproval?.environmentId
     ? (environments.find((env) => env.environmentId === latestPendingApproval.environmentId)
@@ -618,53 +611,15 @@ export function PluginStatusBarStrip({ threadRef }: { readonly threadRef: Scoped
         <div className="flex min-w-0 items-center">
           <TokenOptimizerMetricsPill threadRef={threadRef} summary={summary} config={config} />
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => openCoByteModal("plugins", "chat", threadRef, threadRef.environmentId)}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+        <div className="ml-auto shrink-0">
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            render={<Link to="/settings/access" hash="authorized-clients" />}
           >
-            <ShieldCheckIcon className="size-3 text-success" />
-            <span>
-              <T>CoByte Guard</T>
-            </span>
-            {totalApprovals > 0 ? (
-              <span
-                data-cobyte-pending-approvals={totalApprovals}
-                className="rounded-full bg-warning/20 px-1.5 py-0.5 font-mono text-3xs font-medium text-warning"
-              >
-                {totalApprovals}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={() => openCoByteModal("bots", "chat", threadRef)}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
-          >
-            <BotIcon className="size-3 text-primary" />
-            <span>
-              <T>Bots &amp; Channels</T>
-            </span>
-            {pendingDecisionGateCount > 0 ? (
-              <span
-                data-cobyte-pending-gates={pendingDecisionGateCount}
-                className="rounded-full bg-warning/20 px-1.5 py-0.5 font-mono text-3xs font-medium text-warning"
-              >
-                {pendingDecisionGateCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={() => openCoByteModal("import", "chat", threadRef)}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
-          >
-            <DownloadIcon className="size-3" />
-            <span>
-              <T>CoByte Import</T>
-            </span>
-          </button>
+            <MonitorSmartphoneIcon aria-hidden />
+            {gt("Remote link")}
+          </Button>
         </div>
       </div>
       <CoByteControlCenterModal host="chat" />

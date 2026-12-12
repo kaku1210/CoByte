@@ -6068,8 +6068,6 @@
   "8ccd5684baaea088": "配置导入与导出",
   "adde67815887c451": "导入数据到 CoByte",
   "9e805643810da3dd": "查看并审批",
-  "445e6a244097cd06": "CoByte 防护",
-  "bbe7504b35cbf720": "CoByte 导入",
   "ef5ea61e4975f951": "{provider} 的导入目标",
   "8020bd6636684dbc": "映射到 {target} ({driver})",
   "6244328a541e7b8f": "新建未配置占位 Provider（稍后本地登录或填 Key）",
