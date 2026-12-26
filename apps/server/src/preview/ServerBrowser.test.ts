@@ -32,7 +32,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { chromium, type BrowserContext, type Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -43,6 +43,7 @@ import * as Manager from "./Manager.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
+import { testChromium } from "./testChromium.testkit.ts";
 
 vi.mock("./ServerBrowserContexts.ts", () => ({
   presentAsChrome: async () => {},
@@ -2723,14 +2724,16 @@ it.effect("a page's file picker goes to the controller and takes its uploaded fi
   ).pipe(Effect.provide(layer)),
 );
 
+const getBrowser = testChromium();
+const realBrowserContext = Effect.acquireRelease(
+  Effect.promise(async () => (await getBrowser()).newContext()),
+  (context) => Effect.promise(() => context.close()),
+);
+
 /** A controlling viewer on a real Chromium page; `click` presses and releases at a point. */
 const realSelectPage = (html: string) =>
   Effect.gen(function* () {
-    const chromiumBrowser = yield* Effect.acquireRelease(
-      Effect.promise(() => chromium.launch({ headless: true })),
-      (launched) => Effect.promise(() => launched.close()),
-    );
-    const context = yield* Effect.promise(() => chromiumBrowser.newContext());
+    const context = yield* realBrowserContext;
     realContextOverride = context;
     const { browser, tabId } = yield* ready;
     const page = context.pages()[0]!;
@@ -4607,11 +4610,7 @@ it.effect("a popup opens in its opener's appearance", () =>
 
 it.live("a page's title change without navigation reaches its session", () =>
   Effect.gen(function* () {
-    const native = yield* Effect.acquireRelease(
-      Effect.promise(() => chromium.launch({ headless: true })),
-      (browser) => Effect.promise(() => browser.close()),
-    );
-    const context = yield* Effect.promise(() => native.newContext());
+    const context = yield* realBrowserContext;
     yield* Effect.promise(() =>
       context.route("**/*", (route) =>
         route.fulfill({ contentType: "text/html", body: "<title>Original</title>" }),

@@ -17,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   batchPaths,
+  testBatches,
   comparisonBase,
   defaultConcurrency,
   docReaderTests,
@@ -542,6 +543,40 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
+});
+
+it("bounds Windows test batches and isolates server integration and Chromium suites", () => {
+  const units = Array.from({ length: 105 }, (_, i) => `apps/server/src/unit-${i}.test.ts`);
+  const chromium = ["ServerBrowser", "ServerBrowserPage"].map(
+    (name) => `apps/server/src/preview/${name}.test.ts`,
+  );
+  const browser = ["apps/web/src/shell.browser.test.tsx"];
+  const integration = [
+    "apps/server/src/git/GitManager.test.ts",
+    "apps/server/src/vcs/GitVcsDriver.test.ts",
+    "apps/server/src/vcs/GitVcsDriverCore.test.ts",
+    "apps/server/src/storageCleanup.test.ts",
+    "apps/server/src/checkpointing/CheckpointStore.test.ts",
+    "apps/server/src/orchestration-v2/CheckpointCaptureService.test.ts",
+    "apps/server/src/provider/Drivers/CodexDriver.test.ts",
+  ];
+  const files = [...units, ...integration, ...chromium, ...browser];
+  const batches = testBatches(files, "win32");
+  expect(batches.flatMap((batch) => batch.files)).toEqual(files);
+  expect(batches.slice(0, 7).map((batch) => batch.files.length)).toEqual([
+    16, 16, 16, 16, 16, 16, 9,
+  ]);
+  expect(batches.slice(7).map((batch) => batch.files)).toEqual([
+    ...integration.map((file) => [file]),
+    ...chromium.map((file) => [file]),
+    browser,
+  ]);
+  expect(new Set(batches.map((batch) => batch.name)).size).toBe(batches.length);
+  expect(testBatches(files, "linux").map((batch) => batch.files)).toEqual([
+    [...units, ...integration, ...chromium],
+    browser,
+  ]);
+  expect(testBatches([], "win32")).toEqual([]);
 });
 
 it("keeps every Windows path in order across command line batches", () => {

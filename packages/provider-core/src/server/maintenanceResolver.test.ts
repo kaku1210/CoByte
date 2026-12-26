@@ -108,7 +108,7 @@ function writeExecutable(path: string) {
 function linkIntoPackage(tempDir: string, name: string, packageSegments: ReadonlyArray<string>) {
   const target = NodePath.join(tempDir, ...packageSegments, "bin", `${name}.js`);
   writeExecutable(target);
-  const link = NodePath.join(tempDir, "bin", name);
+  const link = NodePath.join(tempDir, "bin", windowsHost ? `${name}.cmd` : name);
   NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
   NodeFS.symlinkSync(target, link);
   return link;
@@ -688,6 +688,7 @@ it.layer(
         ]);
         // A version manager's Node, which only the provider's settings put on PATH.
         const providerEnv = { PATH: NodePath.join(tempDir, "bin") };
+        const prefix = tempDir.replaceAll("\\", "/");
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
@@ -704,13 +705,13 @@ it.layer(
           lookupLatestVersion: expect.anything(),
           latestVersionCacheKey: expect.any(String),
           update: {
-            command: `npm install -g --prefix ${tempDir} --allow-scripts=@example/package-tool @example/package-tool@latest`,
+            command: `npm install -g --prefix ${prefix} --allow-scripts=@example/package-tool @example/package-tool@latest`,
             executable: "npm",
             args: [
               "install",
               "-g",
               "--prefix",
-              tempDir,
+              prefix,
               "--allow-scripts=@example/package-tool",
               "@example/package-tool@latest",
             ],
@@ -1178,7 +1179,7 @@ it.layer(
           JSON.stringify({ shimMode }),
         );
       }
-      const shim = NodePath.join(vpHome, "bin", "package-tool");
+      const shim = NodePath.join(vpHome, "bin", windowsHost ? "package-tool.exe" : "package-tool");
       writeExecutable(shim);
       const otherInstall = linkIntoPackage(NodePath.join(tempDir, "npm"), "package-tool", [
         "lib",
@@ -1194,12 +1195,11 @@ it.layer(
           realCommandPath: NodePath.join(vpHome, "current", "bin", "vp"),
           env: {
             ...(fixture.setVpHome ? { VP_HOME: vpHome } : {}),
-            PATH: [NodePath.dirname(shim), NodePath.dirname(otherInstall)].join(":"),
+            PATH: [NodePath.dirname(shim), NodePath.dirname(otherInstall)].join(NodePath.delimiter),
           },
-          platform: "linux",
+          platform: HostProcess.Platform.defaultValue(),
         })
         .pipe(
-          Effect.provideService(HostProcess.Platform, "linux"),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
           Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
@@ -1860,7 +1860,11 @@ it.layer(
           "package-tool.js",
         );
         writeExecutable(target);
-        const link = NodePath.join(tempDir, "bin", "package-tool");
+        const link = NodePath.join(
+          tempDir,
+          "bin",
+          windowsHost ? "package-tool.cmd" : "package-tool",
+        );
         NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
         NodeFS.symlinkSync(target, link);
 
@@ -1874,7 +1878,7 @@ it.layer(
 
         expect(capabilities.update).toMatchObject({
           executable: "npm",
-          args: expect.arrayContaining(["--prefix", keg]),
+          args: expect.arrayContaining(["--prefix", keg.replaceAll("\\", "/")]),
           lockKey: `npm-global:${normalizeCommandPath(keg)}`,
         });
       }),
@@ -2617,9 +2621,13 @@ it.layer(
     () =>
       Effect.gen(function* () {
         const voltaHome = NodePath.join(yield* makeTempDir("t3-volta-capabilities"), ".volta");
-        const shim = NodePath.join(voltaHome, "bin", "volta-shim");
+        const shim = NodePath.join(voltaHome, "bin", windowsHost ? "volta-shim.exe" : "volta-shim");
         writeExecutable(shim);
-        const link = NodePath.join(voltaHome, "bin", "package-tool");
+        const link = NodePath.join(
+          voltaHome,
+          "bin",
+          windowsHost ? "package-tool.exe" : "package-tool",
+        );
         NodeFS.symlinkSync(shim, link);
         const resolve = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
           binaryPath: link,

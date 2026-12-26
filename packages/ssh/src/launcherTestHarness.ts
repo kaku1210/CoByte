@@ -6,12 +6,35 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@raylane/shared/HostProcess";
+import { gitForWindowsBash } from "@raylane/shared/shell";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import { launchOrReuseRemoteServer, type RemoteRaylaneRunnerOptions } from "./tunnel.ts";
+
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+
+/** Use the POSIX utilities shipped with Git for Windows, isolated from the user's login shell. */
+function remoteShellBin() {
+  if (!windowsHost) return "/bin";
+  for (const entry of (process.env.PATH ?? "").split(NodePath.delimiter)) {
+    const git = NodePath.join(entry, "git.exe");
+    if (!NodeFS.existsSync(git)) continue;
+    const bash = gitForWindowsBash(git);
+    if (bash) return NodePath.resolve(NodePath.dirname(bash), "../usr/bin");
+  }
+  throw new Error("SSH script tests require Git for Windows on PATH.");
+}
+
+const shellBin = remoteShellBin();
+export const remoteShell = NodePath.join(shellBin, windowsHost ? "sh.exe" : "sh");
+
+/** Prepend the fixture executables before the POSIX tools. MSYS converts the Windows PATH at launch. */
+export const remotePath = (...bins: string[]) =>
+  [...bins, ...(windowsHost ? [shellBin] : ["/usr/bin", "/bin"])].join(NodePath.delimiter);
 
 // Capture exactly the script sent over SSH, then run it with fake remote commands.
 export const captureLauncherFor = Effect.fn("test.captureLauncher")(function* (
@@ -190,7 +213,7 @@ PATH=/usr/bin:/bin exec ps "$@"`,
 import * as Effect from "effect/Effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Command } from "effect/cli";
-import { sshHelperCommand } from ${JSON.stringify(NodePath.join(root, "apps/server/src/cli/sshHelper.ts"))};
+import { sshHelperCommand } from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(root, "apps/server/src/cli/sshHelper.ts")).href)};
 await Effect.runPromise(Command.runWith(sshHelperCommand, { version: "1.2.3" })(process.argv.slice(2)).pipe(Effect.provide(NodeServices.layer)));
 `,
       );
@@ -213,8 +236,9 @@ esac
     using _serving = options.serviceServing
       ? holdLock(NodePath.join(runtime, "service-serving.lock"))
       : undefined;
-    const result = NodeChildProcess.spawnSync("/bin/sh", ["-s", "--", "test-target"], {
-      input: `kill() {
+    const result = NodeChildProcess.spawnSync(remoteShell, ["-s", "--", "test-target"], {
+      // MSYS has its own PID namespace. The shell itself stays alive for the whole launch.
+      input: `${windowsHost ? 'TEST_SERVER_PID=$$\nif [ -f "$HOME/.raylane/ssh-launch/test-target/pid" ]; then printf "%s" "$$" > "$HOME/.raylane/ssh-launch/test-target/pid"; fi\n' : ""}kill() {
   if [ "$1" = -0 ]; then command kill "$@"; else
     printf 'kill %s\\n' "$*" >> "$HOME/events"
     return 1
@@ -226,8 +250,8 @@ ${script}`,
       env: {
         ...process.env,
         HOME: home,
-        PATH: `${bin}:/usr/bin:/bin`,
-        TEST_REAL_NODE: process.execPath,
+        PATH: remotePath(bin),
+        TEST_REAL_NODE: process.execPath.replaceAll("\\", "/"),
         TEST_CLEAR_MARKER: options.clearMarkerOnReady ? "1" : "0",
         TEST_CLOCK_JUMP: options.clockJump === undefined ? "" : String(options.clockJump),
         TEST_SERVER_PID: String(process.pid),

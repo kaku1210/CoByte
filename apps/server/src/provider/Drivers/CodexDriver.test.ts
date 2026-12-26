@@ -916,7 +916,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
         displayName: "Codex auth watch",
         enabled: true,
         environment: [],
-        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+        // A real codex.cmd on PATH folds app-server into a shell string on Windows.
+        config: {
+          ...CodexDriver.defaultConfig(),
+          binaryPath: NodePath.join(codexHome, "fixture-codex"),
+          homePath: codexHome,
+        },
       }).pipe(
         // OS watchers can miss events written right after they start, so the test supplies them.
         Effect.provideService(FileSystem.FileSystem, {

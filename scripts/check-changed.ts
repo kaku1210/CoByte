@@ -49,13 +49,21 @@ export const defaultConcurrency = (cores: number, availableBytes: number) =>
   Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (6 * GiB))));
 
 // Leave room for the Node executable, Vite entry and quoting under CreateProcessW.
-export function batchPaths(paths: ReadonlyArray<string>, platform: NodeJS.Platform) {
+export function batchPaths(
+  paths: ReadonlyArray<string>,
+  platform: NodeJS.Platform,
+  maxFiles = Infinity,
+) {
   if (platform !== "win32") return paths.length ? [paths] : [];
   const batches: string[][] = [];
   let size = 0;
   for (const path of paths) {
     const length = path.length + 3;
-    if (!batches.length || size + length > 24000) {
+    if (
+      !batches.length ||
+      size + length > 24000 ||
+      batches[batches.length - 1]!.length >= maxFiles
+    ) {
       batches.push([]);
       size = 0;
     }
@@ -63,6 +71,46 @@ export function batchPaths(paths: ReadonlyArray<string>, platform: NodeJS.Platfo
     size += length;
   }
   return batches;
+}
+
+/** Keep slow Windows subprocess suites independent under the regular step deadline. */
+export function testBatches(files: readonly string[], platform: NodeJS.Platform) {
+  const unit: string[] = [];
+  const browser: string[] = [];
+  const chromium: string[] = [];
+  const integration: string[] = [];
+  const isolatedSuites = new Set([
+    "apps/server/src/git/GitManager.test.ts",
+    "apps/server/src/vcs/GitVcsDriver.test.ts",
+    "apps/server/src/vcs/GitVcsDriverCore.test.ts",
+    "apps/server/src/storageCleanup.test.ts",
+    "apps/server/src/checkpointing/CheckpointStore.test.ts",
+    "apps/server/src/orchestration-v2/CheckpointCaptureService.test.ts",
+    "apps/server/src/provider/Drivers/CodexDriver.test.ts",
+  ]);
+  for (const file of files) {
+    if (file.includes(".browser.test.")) browser.push(file);
+    else if (platform === "win32" && isolatedSuites.has(file)) integration.push(file);
+    else if (
+      platform === "win32" &&
+      /^apps\/server\/src\/preview\/ServerBrowser(?:Page)?\.test\.ts$/.test(file)
+    )
+      chromium.push(file);
+    else unit.push(file);
+  }
+  const groups = [
+    { name: "unit tests", files: unit, size: 16 },
+    { name: "server integration tests", files: integration, size: 1 },
+    { name: "server Chromium tests", files: chromium, size: 1 },
+    { name: "browser tests", files: browser, size: 16 },
+  ];
+  return groups.flatMap(({ name, files, size }) => {
+    const batches = batchPaths(files, platform, size);
+    return batches.map((paths, index) => ({
+      name: batches.length > 1 ? `${name} ${index + 1}/${batches.length}` : name,
+      files: paths,
+    }));
+  });
 }
 
 export type Outcome = "pass" | "FAIL" | "TIMEOUT";
@@ -74,6 +122,7 @@ export interface Step<R> {
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
   readonly serial?: boolean;
+  readonly testFiles?: readonly string[];
 }
 
 // Interrupting a step at its timeout closes the scopes of the processes it
@@ -103,6 +152,9 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
             ? `killed after ${options.timeoutSeconds}s`
             : `${seconds.toFixed(1)}s`;
         yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
+        if (outcome === "TIMEOUT" && step.testFiles) {
+          yield* Console.log("Timed-out batch:\n  " + step.testFiles.join("\n  "));
+        }
         const output = Option.getOrUndefined(result)?.output.trimEnd();
         if (output) yield* Console.log(output);
         return { name: step.name, outcome, time };
@@ -526,13 +578,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
-  // Browser startup and bundle transforms can starve the Windows subprocess
-  // integration tests. Keep both suites in the gate, with separate worker budgets.
-  const testGroups = [
-    { name: "unit tests", files: vitestTests.filter((file) => !file.includes(".browser.test.")) },
-    { name: "browser tests", files: vitestTests.filter((file) => file.includes(".browser.test.")) },
-  ];
-
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...batchPaths(present, platform).map((batch) =>
@@ -566,22 +611,19 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ]
       : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...testGroups
-      .flatMap((group) =>
-        batchPaths(group.files, platform).map((files) => ({ name: group.name, files })),
-      )
-      .map((group) => ({
-        ...command(`${group.name} (${group.files.length} files)`, [
-          "test",
-          "run",
-          "--passWithNoTests",
-          "--maxWorkers",
-          String(concurrency),
-          ...group.files,
-        ]),
-        weight: concurrency,
-        serial: true,
-      })),
+    ...testBatches(vitestTests, platform).map((group) => ({
+      testFiles: group.files,
+      ...command(`${group.name} (${group.files.length} files)`, [
+        "test",
+        "run",
+        "--passWithNoTests",
+        "--maxWorkers",
+        String(concurrency),
+        ...group.files,
+      ]),
+      weight: concurrency,
+      serial: true,
+    })),
     ...(nodeTests.length > 0
       ? [
           command(`node --test (${nodeTests.length} files)`, [
@@ -620,8 +662,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
   if (results.some((result) => result.outcome === "TIMEOUT")) {
     summary.push(
-      `  TIMEOUT: ran past ${timeoutSeconds}s and was killed; this is not a check failure. ` +
-        "Raise --timeout or lower --concurrency.",
+      `  TIMEOUT: a step exceeded ${timeoutSeconds}s and was killed. Check the listed files and concurrency.`,
     );
   }
   const ciOnly = Object.entries({

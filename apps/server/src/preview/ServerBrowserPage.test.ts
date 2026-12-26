@@ -1,22 +1,8 @@
 import { PreviewAutomationEvaluateInput } from "@raylane/contracts";
 import * as Schema from "effect/Schema";
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type CDPSession,
-  type Page,
-} from "playwright-core";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
+import type { BrowserContext, CDPSession, Page } from "playwright-core";
+import { testChromium } from "./testChromium.testkit.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { SessionControl } from "./SessionControl.ts";
@@ -228,19 +214,13 @@ describe("server browser capture deadlines", () => {
 });
 
 describe("server browser element refs", () => {
-  let browser: Browser;
+  const getBrowser = testChromium();
   let context: BrowserContext;
   let page: Page;
   let cdp: CDPSession;
 
-  beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
-  });
-  afterAll(async () => {
-    await browser?.close();
-  });
   beforeEach(async () => {
-    context = await browser.newContext();
+    context = await (await getBrowser()).newContext();
     page = await context.newPage();
     cdp = await context.newCDPSession(page);
   });
@@ -289,6 +269,31 @@ describe("server browser element refs", () => {
         expect.arrayContaining(["Sign in", "Open menu", "Dismiss local database notice"]),
       );
     }
+  });
+
+  it("moves the mouse after dragstart, so pages that track a drag with mousemove see it", async () => {
+    await page.setContent(`
+      <div style="display:flex;gap:40px">
+        <div id="source" draggable="true" style="width:200px;height:120px">source</div>
+        <div id="target" style="width:200px;height:120px">target</div>
+      </div>
+      <script>
+        window.events = [];
+        let dragging = false;
+        source.addEventListener("dragstart", (event) => {
+          event.preventDefault();
+          dragging = true;
+          events.push("dragstart");
+        });
+        addEventListener("mousemove", () => dragging && events.push("mousemove"));
+        addEventListener("mouseup", () => events.push("mouseup"));
+      </script>`);
+
+    await ServerBrowserPage.drag(page, { source: "#source", target: "#target" });
+
+    const events = (await page.evaluate("window.events")) as Array<string>;
+    expect(events.slice(0, 2)).toEqual(["dragstart", "mousemove"]);
+    expect(events.at(-1)).toBe("mouseup");
   });
 
   it("clicks the fifth repeated delete control without touching row one", async () => {
@@ -637,21 +642,14 @@ describe("server browser element refs", () => {
 });
 
 describe("server browser snapshot screenshot", () => {
-  let browser: Browser;
+  // Match the capture scale used by ServerBrowserContexts.
+  const getBrowser = testChromium(["--disable-gpu", "--force-device-scale-factor=2"]);
   let context: BrowserContext;
 
-  beforeAll(async () => {
-    // ServerBrowserContexts launches with these, and the capture scale depends on them.
-    browser = await chromium.launch({
-      headless: true,
-      args: ["--disable-gpu", "--force-device-scale-factor=2"],
-    });
-  });
-  afterAll(async () => {
-    await browser?.close();
-  });
   beforeEach(async () => {
-    context = await browser.newContext({
+    context = await (
+      await getBrowser()
+    ).newContext({
       viewport: { width: 1280, height: 800 },
       deviceScaleFactor: 2,
     });
@@ -821,37 +819,6 @@ describe("server browser drag", () => {
       expect(unobserved).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
-    }
-  });
-
-  it("moves the mouse after dragstart, so pages that track a drag with mousemove see it", async () => {
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      await page.setContent(`
-        <div style="display:flex;gap:40px">
-          <div id="source" draggable="true" style="width:200px;height:120px">source</div>
-          <div id="target" style="width:200px;height:120px">target</div>
-        </div>
-        <script>
-          window.events = [];
-          let dragging = false;
-          source.addEventListener("dragstart", (event) => {
-            event.preventDefault();
-            dragging = true;
-            events.push("dragstart");
-          });
-          addEventListener("mousemove", () => dragging && events.push("mousemove"));
-          addEventListener("mouseup", () => events.push("mouseup"));
-        </script>`);
-
-      await ServerBrowserPage.drag(page, { source: "#source", target: "#target" });
-
-      const events = (await page.evaluate("window.events")) as Array<string>;
-      expect(events.slice(0, 2)).toEqual(["dragstart", "mousemove"]);
-      expect(events.at(-1)).toBe("mouseup");
-    } finally {
-      await browser.close();
     }
   });
 });

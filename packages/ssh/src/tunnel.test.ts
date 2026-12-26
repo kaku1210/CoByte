@@ -29,11 +29,30 @@ import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { captureLauncher, captureLauncherFor, runLauncher } from "./launcherTestHarness.ts";
+import {
+  captureLauncher,
+  captureLauncherFor,
+  remotePath,
+  remoteShell as shellExecutable,
+  runLauncher,
+} from "./launcherTestHarness.ts";
 import * as SshAuth from "./auth.ts";
 import { remoteStateKey } from "./command.ts";
 import { SshCommandError, SshPasswordPromptError, SshReadinessError } from "./errors.ts";
 import * as SshTunnel from "./tunnel.ts";
+
+/** Only expose the requested utilities, even when the host also has tar and gzip installed. */
+function exposeRemoteTool(bin: string, tool: string) {
+  const file = NodePath.join(bin, tool);
+  if (HostProcess.Platform.defaultValue() === "win32") {
+    NodeFS.writeFileSync(file, `#!/bin/sh\nexec /usr/bin/${tool} "$@"\n`);
+    return;
+  }
+  const executable = NodeChildProcess.execFileSync(shellExecutable, ["-c", `command -v ${tool}`], {
+    encoding: "utf8",
+  });
+  NodeFS.symlinkSync(executable.trim(), file);
+}
 
 const isSshCommandError = Schema.is(SshCommandError);
 
@@ -158,11 +177,15 @@ const localRemoteShellLayer = (home: string) =>
             : 'i=0; while [ ! -s "$HOME/servers" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; ';
         return spawner.spawn(
           ChildProcess.make(
-            "sh",
+            shellExecutable,
             ["-c", `${gate}exec sh -s -- "$1"`, "sh", launchStateKey(command) ?? ""],
             {
               ...command.options,
-              env: { ...command.options.env, HOME: home },
+              env: {
+                ...command.options.env,
+                HOME: home,
+                PATH: remotePath(NodePath.dirname(process.execPath)),
+              },
               // Like an SSH session ending, the shell's exit leaves its nohup'd server running.
               detached: false,
             },
@@ -186,13 +209,14 @@ describe("ssh tunnel scripts", () => {
           if (command._tag !== "StandardCommand") return spawner.spawn(command);
           return spawner.spawn(
             ChildProcess.make(
-              "sh",
+              shellExecutable,
               ["-c", `${nodeFixture}eval "$(cat)"`, "sh", ...commandArgs(command).slice(-1)],
               {
                 ...command.options,
                 env: {
                   ...command.options.env,
                   HOME: home,
+                  PATH: remotePath(),
                   NVM_DIR: NodePath.join(home, ".nvm"),
                   FNM_DIR: NodePath.join(home, ".fnm"),
                   VOLTA_HOME: NodePath.join(home, ".volta"),
@@ -245,7 +269,7 @@ describe("ssh tunnel scripts", () => {
         if (command._tag !== "StandardCommand") return spawner.spawn(command);
         return spawner.spawn(
           ChildProcess.make(
-            "sh",
+            shellExecutable,
             [
               "-c",
               'exec 3>>"$1/server.log"; exec sh -s -- "$2"',
@@ -255,7 +279,7 @@ describe("ssh tunnel scripts", () => {
             ],
             {
               ...command.options,
-              env: { HOME: home, PATH: `${bin}:${process.env.PATH ?? ""}` },
+              env: { HOME: home, PATH: remotePath(bin) },
               extendEnv: false,
             },
           ),
@@ -328,9 +352,9 @@ describe("ssh tunnel scripts", () => {
         );
         const runner = NodePath.join(root, "run-raylane.sh");
         NodeFS.writeFileSync(runner, SshTunnel.buildRemoteRaylaneRunnerScript(ARCHIVE));
-        const result = NodeChildProcess.spawnSync("sh", [runner, "--version"], {
+        const result = NodeChildProcess.spawnSync(shellExecutable, [runner, "--version"], {
           encoding: "utf8",
-          env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
+          env: { HOME: NodePath.join(root, "home"), PATH: remotePath(bin) },
         });
         assert.notEqual(result.status, 0);
         if (downloads) {
@@ -373,9 +397,9 @@ describe("ssh tunnel scripts", () => {
         );
         const runner = NodePath.join(root, "run-raylane.sh");
         NodeFS.writeFileSync(runner, SshTunnel.buildRemoteRaylaneRunnerScript(ARCHIVE));
-        const result = NodeChildProcess.spawnSync("sh", [runner, "serve"], {
+        const result = NodeChildProcess.spawnSync(shellExecutable, [runner, "serve"], {
           encoding: "utf8",
-          env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
+          env: { HOME: NodePath.join(root, "home"), PATH: remotePath(bin) },
         });
         if (reuses) {
           assert.equal(result.status, 0);
@@ -392,7 +416,8 @@ describe("ssh tunnel scripts", () => {
 
   // sha256sum and shasum escape a newline in a file name they print, so the home path has one.
   const checksumTools =
-    NodeChildProcess.spawnSync("sh", ["-c", 'command -v "$1"', "sh", "shasum"]).status === 0
+    NodeChildProcess.spawnSync(shellExecutable, ["-c", 'command -v "$1"', "sh", "shasum"])
+      .status === 0
       ? ["sha256sum", "shasum"]
       : ["sha256sum"];
   it.each(checksumTools)("names missing gzip after verifying with %s", (checksum) => {
@@ -400,7 +425,10 @@ describe("ssh tunnel scripts", () => {
     try {
       const bin = NodePath.join(root, "bin");
       const release = NodePath.join(root, "release");
-      const home = NodePath.join(root, "home\ncache");
+      const home = NodePath.join(
+        root,
+        HostProcess.Platform.defaultValue() === "win32" ? "home cache" : "home\ncache",
+      );
       const archive = `raylane-${ARCHIVE.archiveVersion}-linux-x64.tar.gz`;
       NodeFS.mkdirSync(bin);
       NodeFS.mkdirSync(home);
@@ -409,8 +437,9 @@ describe("ssh tunnel scripts", () => {
         mode: 0o755,
       });
       NodeChildProcess.execFileSync("tar", ["-czf", archive, "raylane"], { cwd: release });
-      NodeChildProcess.execFileSync("sh", ["-c", `sha256sum ${archive} > SHA256SUMS`], {
+      NodeChildProcess.execFileSync(shellExecutable, ["-c", `sha256sum ${archive} > SHA256SUMS`], {
         cwd: release,
+        env: { PATH: remotePath() },
       });
       for (const tool of [
         "sh",
@@ -424,12 +453,7 @@ describe("ssh tunnel scripts", () => {
         "tar",
         "mv",
       ]) {
-        NodeFS.symlinkSync(
-          NodeChildProcess.execFileSync("sh", ["-c", `command -v ${tool}`], {
-            encoding: "utf8",
-          }).trim(),
-          NodePath.join(bin, tool),
-        );
+        exposeRemoteTool(bin, tool);
       }
       NodeFS.writeFileSync(
         NodePath.join(bin, "uname"),
@@ -438,12 +462,12 @@ describe("ssh tunnel scripts", () => {
       );
       NodeFS.writeFileSync(
         NodePath.join(bin, "curl"),
-        `#!/bin/sh\nfor last; do :; done\nfor a; do case "$a" in http*) src="${release}/\${a##*/}" ;; esac; done\nexec cat "$src" > "$last"\n`,
+        `#!/bin/sh\nfor last; do :; done\nfor a; do case "$a" in http*) src="${release.replaceAll("\\", "/")}/\${a##*/}" ;; esac; done\nexec cat "$src" > "$last"\n`,
         { mode: 0o755 },
       );
       const runner = NodePath.join(root, "run-raylane.sh");
       NodeFS.writeFileSync(runner, SshTunnel.buildRemoteRaylaneRunnerScript(ARCHIVE));
-      const result = NodeChildProcess.spawnSync(NodePath.join(bin, "sh"), [runner, "--version"], {
+      const result = NodeChildProcess.spawnSync(shellExecutable, [runner, "--version"], {
         encoding: "utf8",
         env: { HOME: home, PATH: bin },
       });
@@ -463,12 +487,7 @@ describe("ssh tunnel scripts", () => {
       NodeFS.mkdirSync(bin);
       NodeFS.mkdirSync(home);
       for (const tool of ["sh", "mkdir", "mktemp", "cat", "rm"]) {
-        NodeFS.symlinkSync(
-          NodeChildProcess.execFileSync("sh", ["-c", `command -v ${tool}`], {
-            encoding: "utf8",
-          }).trim(),
-          NodePath.join(bin, tool),
-        );
+        exposeRemoteTool(bin, tool);
       }
       NodeFS.writeFileSync(
         NodePath.join(bin, "uname"),
@@ -482,7 +501,7 @@ describe("ssh tunnel scripts", () => {
       );
       const runner = NodePath.join(root, "run-raylane.sh");
       NodeFS.writeFileSync(runner, SshTunnel.buildRemoteRaylaneRunnerScript(ARCHIVE));
-      const result = NodeChildProcess.spawnSync(NodePath.join(bin, "sh"), [runner, "--version"], {
+      const result = NodeChildProcess.spawnSync(shellExecutable, [runner, "--version"], {
         encoding: "utf8",
         env: { HOME: home, PATH: bin },
       });
